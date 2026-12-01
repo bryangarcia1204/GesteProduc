@@ -1,0 +1,12 @@
+# Secretos y datos locales: nunca al repositorio (Railway despliega desde GitHub)
+.env
+backend/.env
+backend/.env.backup
+*.sqlite
+*.sqlite-*
+backend/storage/app/tenants/
+backend/storage/app/backups/
+node_modules/
+backend/vendor/
+frontend/dist/
+.claude/

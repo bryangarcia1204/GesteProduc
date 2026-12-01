@@ -1,0 +1,20 @@
+# Nada de secretos, datos locales ni dependencias instaladas en la imagen
+**/.env
+**/.env.*
+!frontend/.env.production
+**/node_modules
+**/vendor
+**/*.sqlite
+**/*.sqlite-*
+backend/storage/app/tenants
+backend/storage/app/backups
+backend/storage/logs
+backend/storage/framework/cache/data
+backend/storage/framework/sessions/*
+backend/storage/framework/views/*
+backend/bootstrap/cache/*.php
+frontend/dist
+.git
+.claude
+.vscode
+.idea
