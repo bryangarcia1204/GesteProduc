@@ -34,6 +34,44 @@
       </div>
     </div>
 
+    <!-- shift close cases: admin reviews, workers see their own -->
+    <section v-if="findings.length" class="findings">
+      <h2>{{ isAdmin ? 'Cierres de turno por revisar' : 'Tus casos de cierre' }}</h2>
+      <div v-for="f in findings" :key="f.id" class="card finding">
+        <div class="row" style="flex-wrap: wrap">
+          <strong v-if="isAdmin">{{ f.user_name }}</strong>
+          <span class="badge">Orden {{ f.details?.code || `#${f.order_id}` }}</span>
+          <span class="badge" :class="FINDING_STATUS[f.status]?.tone">{{ FINDING_STATUS[f.status]?.label || f.status }}</span>
+          <span class="spacer" />
+          <strong class="num">{{ biz.money(f.amount) }}</strong>
+        </div>
+        <p class="small expl"><strong>Explicación del trabajador:</strong> {{ f.explanation || '—' }}</p>
+        <div v-if="f.details?.items?.length" class="table-wrap">
+          <table class="table small">
+            <thead><tr><th>Producto</th><th class="num">Precio</th><th class="num">Total</th></tr></thead>
+            <tbody>
+              <tr v-for="(it, i) in f.details.items" :key="i">
+                <td>{{ it.name }} × {{ +it.quantity }}</td>
+                <td class="num">{{ biz.money(it.price) }}</td>
+                <td class="num">{{ biz.money(it.total) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-if="f.status !== 'pending'" class="note">
+          <strong>Decisión<span v-if="f.decided_at"> ({{ fmt(f.decided_at) }})</span>:</strong> {{ f.decision_note || 'Sin nota' }}
+        </div>
+        <template v-if="isAdmin && f.status === 'pending'">
+          <p v-if="isOwnFinding(f)" class="muted small">Es tu propio caso: solo el dueño puede decidirlo.</p>
+          <div v-else class="row" style="flex-wrap: wrap">
+            <button class="btn danger" @click="openDecide(f, true)">Aplicar deuda</button>
+            <button class="btn" @click="openDecide(f, false)">Descartar</button>
+          </div>
+        </template>
+        <p v-else-if="!isAdmin && f.status === 'pending'" class="muted small">Un administrador revisará tu explicación.</p>
+      </div>
+    </section>
+
     <div class="card" style="margin-top: 1rem">
       <div v-if="!loaded" class="empty">Cargando…</div>
       <div v-else-if="!debts.length" class="empty">Sin deudas 🎉</div>
@@ -54,7 +92,11 @@
               <td class="num">{{ biz.money(d.amount) }}</td>
               <td class="num">{{ biz.money(d.paid_amount) }}</td>
               <td class="num"><strong>{{ biz.money(d.balance) }}</strong></td>
-              <td><span class="badge" :class="STATUS[d.status]?.tone">{{ STATUS[d.status]?.label || d.status }}</span></td>
+              <td>
+                <span class="badge" :class="STATUS[d.status]?.tone">{{ STATUS[d.status]?.label || d.status }}</span>
+                <span v-if="isOverdue(d)" class="badge danger" style="margin-left: .3rem">Vencida</span>
+                <div v-if="d.due_at && isOpenStatus(d)" class="small" :class="isOverdue(d) ? 'overdue' : 'muted'">Vence {{ fmt(d.due_at) }}</div>
+              </td>
               <td class="small">{{ fmt(d.created_at) }}</td>
               <td><button class="btn sm" @click="openDetail(d)">Ver</button></td>
             </tr>
@@ -68,7 +110,12 @@
         <div class="row" style="flex-wrap: wrap">
           <span class="badge">{{ KINDS[sel.kind] || sel.kind }}</span>
           <span class="badge" :class="STATUS[sel.status]?.tone">{{ STATUS[sel.status]?.label || sel.status }}</span>
+          <span v-if="isOverdue(sel)" class="badge danger">Vencida</span>
           <span class="muted small">{{ fmt(sel.created_at) }}</span>
+        </div>
+        <div v-if="sel.due_at && isOpenStatus(sel)" class="note" :class="{ 'note-danger': isOverdue(sel) }">
+          <strong>{{ isOverdue(sel) ? 'Plazo vencido el' : 'Vence' }} {{ fmt(sel.due_at) }}.</strong>
+          <template v-if="sel.kind === 'stock_shortage'"> Plazo para devolver el producto. Si no se devuelve el producto a tiempo, el responsable debe pagarlo en dinero.</template>
         </div>
         <p style="margin: .6rem 0 0"><strong>{{ sel.concept }}</strong><span v-if="isAdmin" class="muted"> · {{ sel.user_name }}</span></p>
         <div class="grid grid-tiles" style="margin-top: .8rem">
@@ -117,6 +164,10 @@
           </div>
         </template>
 
+        <p v-if="isMoneyOnly(sel) && isOpenDebt" class="muted small note">
+          {{ sel.kind === 'cash_shortage' ? 'Un faltante de caja' : 'Una orden sin marchar' }} solo se salda pagando en dinero; no admite recuperación de producto.
+        </p>
+
         <!-- worker: report recovery -->
         <form v-if="canReport" class="action" @submit.prevent="report">
           <h3>Reportar recuperación del producto</h3>
@@ -158,6 +209,21 @@
         <p v-else-if="isAdmin && isOpenDebt" class="muted small">No puedes saldar tu propia deuda; solo el dueño puede hacerlo.</p>
       </div>
     </Modal>
+
+    <Modal :open="!!decide.f" :title="decide.apply ? 'Aplicar deuda' : 'Descartar caso'" width="460px" @close="decide.f = null">
+      <form v-if="decide.f" class="action" style="border: 0; margin: 0; padding: 0" @submit.prevent="sendDecision">
+        <p class="small">
+          Orden <strong>{{ decide.f.details?.code || `#${decide.f.order_id}` }}</strong> de {{ decide.f.user_name }} por <strong>{{ biz.money(decide.f.amount) }}</strong>.
+          {{ decide.apply ? 'Se registrará como deuda del trabajador.' : 'No se generará ninguna deuda.' }}
+        </p>
+        <label class="field">Nota (opcional)<input v-model="decide.note" /></label>
+        <div class="row">
+          <span class="spacer" />
+          <button type="button" class="btn" @click="decide.f = null">Cancelar</button>
+          <button class="btn" :class="decide.apply ? 'danger' : 'primary'" :disabled="busy">{{ decide.apply ? 'Aplicar deuda' : 'Descartar' }}</button>
+        </div>
+      </form>
+    </Modal>
   </div>
 </template>
 
@@ -173,7 +239,14 @@ import StatTile from '../components/StatTile.vue'
 const biz = useBusiness()
 const auth = useAuth()
 
-const KINDS = { cancelled_order: 'Orden anulada', cash_shortage: 'Faltante de caja', stock_shortage: 'Faltante de inventario' }
+const KINDS = { cancelled_order: 'Orden anulada', cash_shortage: 'Faltante de caja', stock_shortage: 'Faltante de inventario', unfired_order: 'Orden sin marchar' }
+const FINDING_STATUS = {
+  pending: { label: 'Pendiente de revisión', tone: 'warn' },
+  debt_applied: { label: 'Deuda aplicada', tone: 'danger' },
+  dismissed: { label: 'Descartada', tone: 'ok' },
+}
+// kinds settled only with money (no product recovery)
+const MONEY_ONLY = ['cash_shortage', 'unfired_order']
 const STATUS = {
   open: { label: 'Pendiente', tone: 'warn' },
   recovery_reported: { label: 'Recuperación reportada', tone: 'info' },
@@ -194,16 +267,48 @@ const payForm = reactive({ amount: 0, method: 'cash', notes: '' })
 const reportNote = ref('')
 const validateNote = ref('')
 const rejectNote = ref('')
+const findings = ref([])
+const decide = reactive({ f: null, apply: false, note: '' })
 
 const isOpenDebt = computed(() => sel.value && ['open', 'recovery_reported'].includes(sel.value.status))
 const isOwnDebt = computed(() => sel.value && sel.value.user_id === auth.user?.id)
 // the server forbids settling your own debt unless you are the owner
 const canSettle = computed(() => isAdmin.value && !(isOwnDebt.value && biz.role !== 'owner'))
-const canValidate = computed(() => isOpenDebt.value && sel.value.kind !== 'cash_shortage')
-const canReport = computed(() => sel.value && sel.value.status === 'open' && sel.value.kind !== 'cash_shortage' && (isOwnDebt.value || isAdmin.value))
+const isMoneyOnly = (d) => MONEY_ONLY.includes(d.kind)
+const isOpenStatus = (d) => ['open', 'recovery_reported'].includes(d.status)
+const isOverdue = (d) => !!d.overdue && isOpenStatus(d)
+const isOwnFinding = (f) => auth.user?.id === f.user_id && biz.role !== 'owner'
+const canValidate = computed(() => isOpenDebt.value && !isMoneyOnly(sel.value))
+const canReport = computed(() => sel.value && sel.value.status === 'open' && !isMoneyOnly(sel.value) && (isOwnDebt.value || isAdmin.value))
 
 const fmt = (d) => (d ? new Date(d).toLocaleString('es', { dateStyle: 'short', timeStyle: 'short' }) : '—')
 const fmtQty = (v, kind) => (kind === 'cash_shortage' ? biz.money(v) : `${+v} u.`)
+
+async function loadFindings() {
+  // admins review pending cases (or all when viewing "Todas"); workers see their own, with their status
+  const st = isAdmin.value && status.value === 'open' ? 'pending' : 'all'
+  const r = await attempt(() => biz.get('shift-findings', { status: st }))
+  if (r) findings.value = r
+}
+
+function openDecide(f, apply) {
+  decide.f = f
+  decide.apply = apply
+  decide.note = ''
+}
+
+async function sendDecision() {
+  if (!decide.f) return
+  busy.value = true
+  const r = await attempt(
+    () => biz.post(`shift-findings/${decide.f.id}/decide`, { apply: decide.apply, note: decide.note || undefined }),
+    decide.apply ? 'Deuda aplicada' : 'Caso descartado',
+  )
+  busy.value = false
+  if (r === undefined) return
+  decide.f = null
+  await Promise.all([load(), loadFindings()])
+}
 
 async function load() {
   const params = { status: status.value }
@@ -251,7 +356,8 @@ const validate = () => {
 const reject = () => run(() => biz.post(`debts/${sel.value.id}/reject-recovery`, { note: rejectNote.value }), 'Recuperación rechazada')
 
 watch([status, userFilter], load)
-onMounted(load)
+watch(status, loadFindings)
+onMounted(() => { load(); loadFindings() })
 </script>
 
 <style scoped>
@@ -261,6 +367,12 @@ onMounted(load)
 .worker { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; text-align: left; padding: .5rem .7rem; border: 1px solid var(--border, #e2e8f0); border-radius: 8px; background: #fff; cursor: pointer; font: inherit; min-width: 0; }
 .worker:hover, .worker.active { background: #fef3c7; border-color: #fcd34d; }
 .worker .wname { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+.findings { margin-top: 1rem; display: grid; gap: .8rem; }
+.findings h2 { margin: 0; }
+.finding { display: grid; gap: .6rem; min-width: 0; border-color: #fde68a; }
+.expl { margin: 0; overflow-wrap: anywhere; }
+.overdue { color: #b91c1c; font-weight: 600; }
+.note-danger { background: #fef2f2; color: #991b1b; }
 .detail { min-width: 0; }
 .detail h3 { margin: 1rem 0 .4rem; font-size: 1rem; }
 .note { margin-top: .6rem; padding: .5rem .7rem; background: #f8fafc; border-radius: 8px; font-size: .9rem; overflow-wrap: anywhere; }

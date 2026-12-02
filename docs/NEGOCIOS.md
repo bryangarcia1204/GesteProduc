@@ -199,6 +199,23 @@ Reglas que aplican a **todos** los tipos de negocio:
   si ya hubo pagos en dinero no se valida la devolución del producto; solo el dueño/administrador puede dejar una cuenta en cero con
   descuento (se guarda quién aplicó el descuento); cobrar es solo para dueño, administrador y cajero, también al crear una orden con pago.
 
+## 4c. Recetas, insumos y tiempos de preparación (restaurante, bar y cafetería)
+
+- **Insumo** = producto marcado como *insumo* con una **unidad de medida** (u, g, kg, lb, oz, ml, l, cda, cdta, taza). Se compra,
+  se cuenta y tiene costo por unidad, pero **no se vende** (no sale en el POS, ni en el código de barras, ni en la página pública).
+- **Receta** = los insumos (y cuánto de cada uno) que lleva **una unidad** del producto preparado, más un **tiempo de preparación**
+  opcional. Una receta es la **base**; las demás son **variaciones** (por ejemplo "con leche de avena") para resolver un faltante.
+  La receta muestra su costo estimado.
+- Al **marchar**, el sistema descuenta los **insumos** de la receta base (no el producto preparado). Un faltante de insumos en un
+  conteo se valora **al costo** y genera deuda al responsable igual que un producto.
+- En **Cocina/Barra**, mientras el producto está *pendiente* o *preparando*, el elaborador puede **cambiar de variación**: los insumos
+  de la receta anterior vuelven al inventario y se descuentan los de la nueva (el selector avisa qué insumo falta).
+- El **reloj de preparación** arranca al pasar a *preparando*. Al cumplirse el tiempo la pantalla avisa (visual y, si se activa,
+  con sonido), pero el producto **solo pasa a listo cuando el elaborador lo marca**.
+- **Anular una orden marchada** según el estado del producto en cocina: *pendiente* (no empezado) → los insumos **vuelven** al
+  inventario y no se cobra; *preparando* o *listo* → los insumos usados son **merma** (no se descuentan otra vez) y **no se cobra**
+  al trabajador; *entregado* o de estante → se cobra como deuda (salvo que el dueño/administrador anule sin cargo).
+
 ## 5. Avisos en “Mis negocios”
 
 Para cada negocio donde eres dueño o administrador, la plataforma te muestra:
@@ -232,6 +249,10 @@ Al cargar, el frontend llama a `GET /api/portal/resolve?host=<host actual>`. El 
 - host igual a `custom_domain` **verificado** de un negocio → negocio por **dominio propio**;
 - puerto igual a `businesses.port` (si `PORTAL_PORTS_ENABLED=true` y distinto del puerto del frontend) → negocio por **puerto**;
 - en otro caso → **plataforma principal**.
+
+### Endpoints de la fase 3 (recetas)
+`GET/POST recipes`, `PUT/DELETE recipes/{id}` (dueño/admin, módulo cocina), `PUT kitchen/items/{id}/recipe` (cambio de variación);
+`products` acepta `is_ingredient` y `unit`; `orders/{id}/cancel` devuelve además `summary` (devueltos / merma / cobrados).
 
 ### Endpoints de la fase 2 (marcha, merma, deudas)
 `POST orders/{id}/fire`, `POST orders/{id}/cancel` (motivo, responsable, sin cargo), `POST products/{id}/waste`, `GET inventory/waste`,

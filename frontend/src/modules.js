@@ -32,5 +32,5 @@ export const MODULE_LABELS = {
 }
 
 export const ORDER_TYPES = { counter: 'Mostrador', table: 'Mesa', tab: 'Cuenta', delivery: 'Para llevar' }
-export const PAY_METHODS = { cash: 'Efectivo', card: 'Tarjeta', transfer: 'Transferencia', credit: 'Crédito' }
+export const PAY_METHODS = { cash: 'Efectivo', card: 'Tarjeta', transfer: 'Transferencia', credit: 'Crédito', fund: 'Saldo a favor' }
 export const ROLES = { owner: 'Dueño', admin: 'Administrador', cajero: 'Cajero', mesero: 'Mesero', cocina: 'Cocina' }

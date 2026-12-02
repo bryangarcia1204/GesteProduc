@@ -9,12 +9,17 @@ class Customer extends TenantModel
 {
     protected function casts(): array
     {
-        return ['credit_limit' => 'float', 'balance' => 'float'];
+        return ['credit_limit' => 'float', 'balance' => 'float', 'fund' => 'float'];
     }
 
     public function payments(): HasMany
     {
         return $this->hasMany(CustomerPayment::class);
+    }
+
+    public function fundMovements(): HasMany
+    {
+        return $this->hasMany(CustomerFundMovement::class);
     }
 
     public function orders(): HasMany

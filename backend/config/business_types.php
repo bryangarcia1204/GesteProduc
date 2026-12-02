@@ -69,7 +69,7 @@ return [
         'description' => 'Venta rápida, cuentas fiadas a clientes frecuentes, inventario y compras.',
         'icon' => '🥘',
         'color' => '#15803d',
-        'modules' => [...$core, 'customers', 'suppliers'],
+        'modules' => [...$core, 'orders', 'customers', 'suppliers'],
         'kitchen_label' => 'Cocina',
         'site' => ['heading' => 'Menú del día', 'template' => 'fresca', 'tagline' => 'Comida rica y a buen precio', 'cta' => 'Encargar comida'],
         'seed' => [
@@ -100,7 +100,7 @@ return [
         'description' => 'Tienda/minimarket: código de barras, inventario, clientes a crédito y compras a proveedores.',
         'icon' => '🛒',
         'color' => '#1d4ed8',
-        'modules' => [...$core, 'customers', 'suppliers', 'barcode'],
+        'modules' => [...$core, 'orders', 'customers', 'suppliers', 'barcode'],
         'kitchen_label' => null,
         'site' => ['heading' => 'Catálogo', 'template' => 'moderna', 'tagline' => 'Todo lo que necesitas, cerca de ti', 'cta' => 'Consultar disponibilidad'],
         'seed' => [

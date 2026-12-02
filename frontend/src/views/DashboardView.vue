@@ -6,8 +6,14 @@
       <span class="spacer" />
       <RouterLink v-if="biz.has('pos') && biz.can('owner','admin','cajero','mesero')" class="btn primary" :to="{ name: 'pos' }">🧾 Nueva venta</RouterLink>
     </div>
-    <div v-if="myDebt > 0" class="card alert row">
-      ⚠️ Tienes deudas pendientes por {{ biz.money(myDebt) }}
+    <div v-if="pendingFindings > 0 && biz.can('owner','admin')" class="card alert row">
+      ⚠️ {{ pendingFindings }} {{ pendingFindings === 1 ? 'caso' : 'casos' }} de cierre de turno por revisar
+      <span class="spacer" />
+      <RouterLink class="btn sm primary" :to="{ name: 'debts' }">Revisar</RouterLink>
+    </div>
+    <div v-if="myDebt > 0" class="card alert row" :class="{ 'alert-danger': myOverdue }">
+      <template v-if="myOverdue">⛔ <strong>Tienes deudas vencidas</strong>. Total pendiente: {{ biz.money(myDebt) }}</template>
+      <template v-else>⚠️ Tienes deudas pendientes por {{ biz.money(myDebt) }}</template>
       <span class="spacer" />
       <RouterLink class="btn sm primary" :to="{ name: 'debts' }">Ver deudas</RouterLink>
     </div>
@@ -58,6 +64,8 @@ const auth = useAuth()
 const d = ref(null)
 const myDebt = ref(0)
 const staffOwed = ref(0)
+const myOverdue = ref(false)
+const pendingFindings = ref(0)
 const days = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb']
 
 const week = computed(() => (d.value?.last_7_days || []).map((x) => {
@@ -76,14 +84,18 @@ async function loadDebts() {
     const mine = await biz.get('debts', { status: 'open' })
     const uid = auth.user?.id
     // owner/admin receive everyone's debts: only count the ones of the logged-in user
-    myDebt.value = mine.filter((x) => !biz.can('owner', 'admin') || x.user_id === uid).reduce((a, x) => a + Number(x.balance || 0), 0)
+    const own = mine.filter((x) => !biz.can('owner', 'admin') || x.user_id === uid)
+    myDebt.value = own.reduce((a, x) => a + Number(x.balance || 0), 0)
+    myOverdue.value = own.some((x) => x.overdue)
   } catch { /* silent */ }
   if (biz.can('owner', 'admin')) {
     try { staffOwed.value = Number((await biz.get('debts/summary')).total || 0) } catch { /* silent */ }
+    try { pendingFindings.value = (await biz.get('shift-findings', { status: 'pending' })).length } catch { /* silent */ }
   }
 }
 </script>
 
 <style scoped>
 .alert { margin-bottom: 1rem; background: #fffbeb; border-color: #fde68a; }
+.alert.alert-danger { background: #fef2f2; border-color: #fca5a5; color: #991b1b; }
 </style>

@@ -1,7 +1,10 @@
 <template>
   <div class="page">
     <div class="page-head">
-      <h1>{{ title }}</h1>
+      <div>
+        <h1>{{ title }}</h1>
+        <p v-if="noTables" class="muted small hint">Aquí quedan las órdenes guardadas y los pedidos marchados por cobrar. Toca una para retomarla.</p>
+      </div>
       <span class="spacer" />
       <button v-if="biz.has('tabs')" class="btn" @click="newTab">＋ Nueva cuenta</button>
       <RouterLink class="btn primary" :to="{ name: 'pos' }">🧾 Venta rápida</RouterLink>
@@ -17,7 +20,15 @@
             <span class="small">{{ t.seats }} 👤</span>
             <span v-if="t.open_order" class="small amount">{{ biz.money(t.open_order.total) }}</span>
             <span v-if="t.open_order" class="small">{{ since(t.open_order.created_at) }}</span>
-            <span v-else class="small">{{ t.status === 'reserved' ? 'Reservada' : 'Libre' }}</span>
+            <template v-else-if="t.status === 'reserved' && t.reservation">
+              <span class="small">Reservada</span>
+              <span class="small rname">{{ t.reservation.customer_name }} · {{ hhmm(t.reservation.reserved_at) }}</span>
+            </template>
+            <span v-else-if="t.status === 'reserved'" class="small">Reservada</span>
+            <template v-else>
+              <span class="small">Libre</span>
+              <span v-if="t.reservation" class="small rhint">Reserva {{ hhmm(t.reservation.reserved_at) }}</span>
+            </template>
             <span v-if="t.open_order && !t.open_order.fired_at" class="badge warn">Sin marchar</span>
           </button>
         </div>
@@ -31,7 +42,11 @@
       <div class="cards">
         <RouterLink v-for="o in others" :key="o.id" class="card ocard" :to="{ name: 'pos', query: { order: o.id } }">
           <div class="row"><strong>#{{ o.code }}</strong><span class="spacer" /><span class="badge info">{{ ORDER_TYPES[o.type] }}</span></div>
-          <div v-if="pendingCount(o)"><span class="badge warn">Sin marchar · {{ pendingCount(o) }}</span></div>
+          <div v-if="pendingCount(o) || o.on_credit || allFired(o)" class="badges">
+            <span v-if="pendingCount(o)" class="badge warn">Sin marchar · {{ pendingCount(o) }}</span>
+            <span v-if="allFired(o)" class="badge ok">Marchada</span>
+            <span v-if="o.on_credit" class="badge info">Por cobrar al cliente{{ o.customer?.name ? ` · ${o.customer.name}` : '' }}</span>
+          </div>
           <div class="oname">{{ o.tab_name || o.customer?.name || (o.type === 'delivery' ? 'Para llevar' : 'Mostrador') }}</div>
           <div class="row small muted"><span>{{ o.items.length }} productos · {{ since(o.created_at) }}</span><span class="spacer" /><strong class="amount">{{ biz.money(o.total) }}</strong></div>
         </RouterLink>
@@ -53,9 +68,11 @@ const tables = ref([])
 const orders = ref([])
 let timer
 
-const title = computed(() => (biz.has('tables') ? 'Mesas y órdenes' : biz.has('tabs') ? 'Cuentas abiertas' : 'Órdenes'))
+const noTables = computed(() => !biz.has('tables') && !biz.has('tabs'))
+const title = computed(() => (biz.has('tables') ? 'Mesas y órdenes' : biz.has('tabs') ? 'Cuentas abiertas' : 'Órdenes guardadas'))
 const occupied = computed(() => tables.value.filter((t) => t.open_order).length)
 const byArea = computed(() => tables.value.reduce((acc, t) => ((acc[t.area] ||= []).push(t), acc), {}))
+const isAdmin = computed(() => biz.can('owner', 'admin'))
 const others = computed(() => orders.value.filter((o) => o.type !== 'table'))
 
 async function load() {
@@ -64,7 +81,9 @@ async function load() {
   orders.value = o
 }
 
-const pendingCount = (o) => (o.items || []).filter((i) => i.fired_at === null).length
+const pendingCount = (o) => (o.items || []).filter((i) => !i.fired_at).length
+const allFired = (o) => !!o.items?.length && pendingCount(o) === 0
+const hhmm = (d) => new Date(d).toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit', hour12: false })
 
 function since(d) {
   const m = Math.round((Date.now() - new Date(d)) / 60000)
@@ -72,8 +91,19 @@ function since(d) {
 }
 
 function openTable(t) {
-  if (t.open_order) router.push({ name: 'pos', query: { order: t.open_order.id } })
-  else router.push({ name: 'pos', query: { type: 'table', table_id: t.id } })
+  if (t.open_order) return router.push({ name: 'pos', query: { order: t.open_order.id } })
+  const base = { type: 'table', table_id: t.id }
+  if (t.reserved_now && t.reservation) {
+    const r = t.reservation
+    if (confirm(`Mesa reservada para ${r.customer_name} a las ${hhmm(r.reserved_at)}. ¿Sentar a esta reservación ahora?`)) {
+      return router.push({ name: 'pos', query: { ...base, reservation_id: r.id } })
+    }
+    if (isAdmin.value && confirm('¿Abrir la mesa de todos modos?')) {
+      return router.push({ name: 'pos', query: { ...base, force_reservation: '1' } })
+    }
+    return
+  }
+  router.push({ name: 'pos', query: base })
 }
 
 async function newTab() {
@@ -93,6 +123,10 @@ onBeforeUnmount(() => clearInterval(timer))
 .table-btn { display: flex; flex-direction: column; gap: .2rem; align-items: flex-start; padding: .8rem; border-radius: 12px; border: 2px solid #bbf7d0; background: #f0fdf4; cursor: pointer; font: inherit; text-align: left; min-height: 96px; }
 .table-btn.busy { border-color: color-mix(in srgb, var(--accent) 60%, white); background: color-mix(in srgb, var(--accent) 10%, white); }
 .table-btn.reserved { border-color: #fde68a; background: #fffbeb; }
+.rname { font-weight: 600; overflow-wrap: anywhere; }
+.rhint { color: #b45309; }
+.badges { display: flex; flex-wrap: wrap; gap: .3rem; }
+.hint { margin: .15rem 0 0; }
 .table-btn:hover { filter: brightness(.97); }
 .amount { font-weight: 700; font-variant-numeric: tabular-nums; }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); gap: .7rem; }

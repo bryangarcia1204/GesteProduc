@@ -18,7 +18,10 @@ class ProductController extends TenantController
         $q = Product::with('category:id,name,color')->orderBy('name');
 
         if ($request->boolean('active_only')) {
-            $q->where('active', true);
+            $q->where('active', true)->where('is_ingredient', false); // what can be sold
+        }
+        if ($request->filled('kind')) {
+            $q->where('is_ingredient', $request->input('kind') === 'ingredient');
         }
         if ($request->filled('category_id')) {
             $q->where('category_id', $request->integer('category_id'));
@@ -36,7 +39,7 @@ class ProductController extends TenantController
 
     public function barcode($business, string $code)
     {
-        return Product::where('barcode', $code)->where('active', true)->firstOrFail();
+        return Product::where('barcode', $code)->where('active', true)->where('is_ingredient', false)->firstOrFail();
     }
 
     public function store(Request $request)
@@ -60,6 +63,7 @@ class ProductController extends TenantController
         $product = Product::findOrFail($id);
         $data = $this->validated($request, $product->id);
         unset($data['stock']); // stock changes only through movements
+        $this->assertIngredientFlag($product, $data);
         $product->update($data);
 
         return $product->load('category');
@@ -67,7 +71,11 @@ class ProductController extends TenantController
 
     public function destroy($business, int $id)
     {
-        Product::findOrFail($id)->delete();
+        $product = Product::findOrFail($id);
+        abort_if(\App\Models\Tenant\RecipeItem::where('ingredient_id', $product->id)->exists(), 422,
+            'Este insumo se usa en una receta. Quítalo de las recetas antes de eliminarlo.');
+        \App\Models\Tenant\Recipe::where('product_id', $product->id)->get()->each->delete();
+        $product->delete();
 
         return response()->noContent();
     }
@@ -109,11 +117,13 @@ class ProductController extends TenantController
 
             if ($data['type'] === 'adjust' && $delta < 0 && $product->track_stock && ! empty($data['responsible_user_id'])) {
                 $short = -$delta;
+                // inputs have no sale price: they are valued at cost
+                $unitValue = $product->is_ingredient ? $product->cost : $product->price;
                 $this->debts->open((int) $data['responsible_user_id'], 'stock_shortage',
-                    "Faltante en conteo: {$short} × {$product->name}", $short * $product->price, [
+                    "Faltante en conteo: {$short} {$product->unit} × {$product->name}", $short * $unitValue, [
                         'product_id' => $product->id, 'quantity' => $short, 'created_by' => $request->user()->id,
-                        'details' => ['expected' => $product->stock - $delta, 'counted' => (float) $data['quantity'], 'unit_price' => $product->price,
-                            'items' => [['product_id' => $product->id, 'name' => $product->name, 'quantity' => $short, 'price' => $product->price, 'total' => round($short * $product->price, 2), 'stock_deducted' => true]]],
+                        'details' => ['expected' => $product->stock - $delta, 'counted' => (float) $data['quantity'], 'unit_price' => $unitValue,
+                            'items' => [['product_id' => $product->id, 'name' => $product->name, 'quantity' => $short, 'price' => $unitValue, 'total' => round($short * $unitValue, 2), 'stock_deducted' => true]]],
                     ]);
             }
 
@@ -180,9 +190,30 @@ class ProductController extends TenantController
         return $q->get();
     }
 
+    /** An input never has a recipe, and an input used by a recipe cannot become a normal product. */
+    private function assertIngredientFlag(Product $product, array $data): void
+    {
+        // recipes and consumptions are written in this unit: changing it would silently rescale them
+        if (isset($data['unit']) && $data['unit'] !== $product->unit
+            && (\App\Models\Tenant\RecipeItem::where('ingredient_id', $product->id)->exists()
+                || \App\Models\Tenant\ItemIngredient::where('ingredient_id', $product->id)->exists())) {
+            abort(422, 'Este insumo ya se usa en recetas o consumos: no se puede cambiar su unidad de medida.');
+        }
+
+        if (! array_key_exists('is_ingredient', $data)) {
+            return;
+        }
+        if ($data['is_ingredient'] && \App\Models\Tenant\Recipe::where('product_id', $product->id)->exists()) {
+            abort(422, 'Este producto tiene receta: no puede ser un insumo.');
+        }
+        if (! $data['is_ingredient'] && \App\Models\Tenant\RecipeItem::where('ingredient_id', $product->id)->exists()) {
+            abort(422, 'Este insumo se usa en una receta: no puede dejar de ser insumo.');
+        }
+    }
+
     private function validated(Request $request, ?int $ignoreId = null): array
     {
-        return $request->validate([
+        $data = $request->validate([
             'name' => 'required|string|max:120',
             'category_id' => ['nullable', 'integer', $this->exists('categories')],
             'barcode' => ['nullable', 'string', 'max:64', Rule::unique('tenant.products', 'barcode')->where('business_id', app(\App\Services\TenantManager::class)->currentId())->ignore($ignoreId)],
@@ -192,9 +223,22 @@ class ProductController extends TenantController
             'min_stock' => 'nullable|numeric|min:0',
             'track_stock' => 'boolean',
             'send_to_kitchen' => 'boolean',
+            'is_ingredient' => 'boolean',
+            'unit' => ['nullable', Rule::in(Product::UNITS)],
             'active' => 'boolean',
             'description' => 'nullable|string|max:1000',
             'image_url' => ['nullable', 'string', 'max:500', 'regex:#^https?://#i'],
         ], ['image_url.regex' => 'La imagen debe ser una URL que empiece por https://']);
+
+        if (empty($data['unit'])) {
+            unset($data['unit']); // keeps the column's default ("u")
+        }
+        // an input is bought and counted, never sold or prepared
+        if (! empty($data['is_ingredient'])) {
+            $data['send_to_kitchen'] = false;
+            $data['track_stock'] = true;
+        }
+
+        return $data;
     }
 }

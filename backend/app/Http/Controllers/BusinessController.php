@@ -338,6 +338,18 @@ class BusinessController extends Controller
                         $item['notices'][] = ['level' => 'info', 'text' => "$res reservación(es) para hoy", 'to' => 'reservations'];
                     }
                 }
+                if (\Illuminate\Support\Facades\Schema::connection(TenantManager::CONNECTION)->hasTable('shift_findings')) {
+                    $review = $t('shift_findings')->where('status', 'pending')->count();
+                    if ($review) {
+                        $item['notices'][] = ['level' => 'warn', 'text' => "$review caso(s) de cierre de turno por revisar", 'to' => 'debts'];
+                    }
+                }
+                if (\Illuminate\Support\Facades\Schema::connection(TenantManager::CONNECTION)->hasTable('staff_debts')) {
+                    $overdue = $t('staff_debts')->whereIn('status', ['open', 'recovery_reported'])->whereNotNull('due_at')->where('due_at', '<', now())->count();
+                    if ($overdue) {
+                        $item['notices'][] = ['level' => 'danger', 'text' => "$overdue deuda(s) del personal con plazo de devolución vencido", 'to' => 'debts'];
+                    }
+                }
                 $site = $t('settings')->where('key', 'site')->value('value');
                 if (! $site) {
                     $item['notices'][] = ['level' => 'info', 'text' => 'Personaliza el diseño de tu página pública', 'to' => 'site'];

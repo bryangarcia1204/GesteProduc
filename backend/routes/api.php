@@ -10,8 +10,10 @@ use App\Http\Controllers\Tenant\DebtController;
 use App\Http\Controllers\Tenant\KitchenController;
 use App\Http\Controllers\Tenant\OrderController;
 use App\Http\Controllers\Tenant\ProductController;
+use App\Http\Controllers\Tenant\RecipeController;
 use App\Http\Controllers\Tenant\ReportController;
 use App\Http\Controllers\Tenant\ReservationController;
+use App\Http\Controllers\Tenant\ShiftFindingController;
 use App\Http\Controllers\Tenant\SiteController;
 use App\Http\Controllers\Tenant\SupplierController;
 use App\Http\Controllers\Tenant\TableController;
@@ -102,6 +104,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::middleware($cash)->group(function () {
             Route::get('cash/current', [CashController::class, 'current']);
             Route::get('cash/history', [CashController::class, 'history']);
+            Route::get('cash/close-sheet', [CashController::class, 'closeSheet']);
             Route::post('cash/open', [CashController::class, 'open']);
             Route::post('cash/movement', [CashController::class, 'movement']);
             Route::post('cash/close', [CashController::class, 'close']);
@@ -117,10 +120,23 @@ Route::middleware('auth:sanctum')->group(function () {
             Route::post('debts/{id}/reject-recovery', [DebtController::class, 'rejectRecovery']);
         });
 
+        // orders left without marchar at a shift close: the worker explains, owner/admin decide
+        Route::get('shift-findings', [ShiftFindingController::class, 'index']);
+        Route::post('shift-findings/{id}/decide', [ShiftFindingController::class, 'decide'])->middleware($admin);
+
         // kitchen / bar display
-        Route::middleware('module:kitchen')->group(function () {
+        Route::middleware('module:kitchen')->group(function () use ($admin) {
             Route::get('kitchen', [KitchenController::class, 'index']);
             Route::put('kitchen/items/{itemId}', [KitchenController::class, 'update']);
+            Route::put('kitchen/items/{itemId}/recipe', [KitchenController::class, 'changeRecipe'])->middleware('role:owner,admin,cocina');
+
+            // recipes of the prepared products (owner/admin)
+            Route::middleware($admin)->group(function () {
+                Route::get('recipes', [RecipeController::class, 'index']);
+                Route::post('recipes', [RecipeController::class, 'store']);
+                Route::put('recipes/{id}', [RecipeController::class, 'update']);
+                Route::delete('recipes/{id}', [RecipeController::class, 'destroy']);
+            });
         });
 
         // tables
@@ -140,13 +156,14 @@ Route::middleware('auth:sanctum')->group(function () {
         });
 
         // customers / credit
-        Route::middleware(['module:customers', $sell])->group(function () {
+        Route::middleware(['module:customers', $sell])->group(function () use ($admin) {
             Route::get('customers', [CustomerController::class, 'index']);
             Route::post('customers', [CustomerController::class, 'store']);
             Route::get('customers/{id}', [CustomerController::class, 'show']);
             Route::put('customers/{id}', [CustomerController::class, 'update']);
             Route::delete('customers/{id}', [CustomerController::class, 'destroy']);
             Route::post('customers/{id}/payments', [CustomerController::class, 'pay']);
+            Route::post('customers/{id}/fund', [CustomerController::class, 'fund'])->middleware($admin);
         });
 
         // suppliers & purchases

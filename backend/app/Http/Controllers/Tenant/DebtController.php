@@ -180,6 +180,6 @@ class DebtController extends TenantController
     private function assertRecoverable(StaffDebt $debt): void
     {
         abort_unless(in_array($debt->status, StaffDebt::OPEN, true), 422, 'Esta deuda ya está saldada.');
-        abort_unless($debt->kind !== 'cash_shortage', 422, 'Un faltante de efectivo solo se salda pagando.');
+        abort_if(in_array($debt->kind, ['cash_shortage', 'unfired_order'], true), 422, 'Esta deuda solo se salda pagando.');
     }
 }

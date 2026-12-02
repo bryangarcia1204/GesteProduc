@@ -3,11 +3,14 @@
 namespace App\Http\Controllers\Tenant;
 
 use App\Models\Tenant\Reservation;
+use App\Services\TableAvailability;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 
 class ReservationController extends TenantController
 {
+    public function __construct(private TableAvailability $availability) {}
+
     public function index(Request $request)
     {
         $q = Reservation::orderBy('reserved_at');
@@ -22,13 +25,18 @@ class ReservationController extends TenantController
 
     public function store(Request $request)
     {
-        return response()->json(Reservation::create($this->validated($request)), 201);
+        $data = $this->validated($request);
+        $this->assertTableFree($data['table_id'] ?? null, $data['reserved_at'], $data['status'] ?? 'pending', null);
+
+        return response()->json(Reservation::create($data), 201);
     }
 
     public function update(Request $request, $business, int $id)
     {
         $r = Reservation::findOrFail($id);
-        $r->update($this->validated($request, true));
+        $data = $this->validated($request, true);
+        $this->assertTableFree($data['table_id'] ?? $r->table_id, $data['reserved_at'] ?? $r->reserved_at, $data['status'] ?? $r->status, $r->id);
+        $r->update($data);
 
         return $r;
     }
@@ -38,6 +46,19 @@ class ReservationController extends TenantController
         Reservation::findOrFail($id)->delete();
 
         return response()->noContent();
+    }
+
+    /** A table cannot hold two live reservations too close in time. */
+    private function assertTableFree($tableId, $at, string $status, ?int $exceptId): void
+    {
+        if (! $tableId || ! in_array($status, ['pending', 'confirmed', 'seated'], true)) {
+            return;
+        }
+        $other = $this->availability->conflict((int) $tableId, \Illuminate\Support\Carbon::parse($at), $exceptId);
+        if ($other) {
+            throw \Illuminate\Validation\ValidationException::withMessages(['table_id' => 'La mesa ya está reservada para '.$this->availability->describe($other)
+                .' (cada reservación ocupa la mesa '.TableAvailability::DURATION.' minutos).']);
+        }
     }
 
     private function validated(Request $request, bool $partial = false): array
@@ -50,7 +71,7 @@ class ReservationController extends TenantController
             'people' => 'nullable|integer|min:1|max:500',
             'reserved_at' => "$req|date",
             'table_id' => ['nullable', 'integer', $this->exists('dining_tables')],
-            'status' => ['nullable', Rule::in(['pending', 'confirmed', 'seated', 'cancelled', 'no_show'])],
+            'status' => ['nullable', Rule::in(['pending', 'confirmed', 'seated', 'completed', 'cancelled', 'no_show'])],
             'notes' => 'nullable|string|max:500',
         ]);
     }

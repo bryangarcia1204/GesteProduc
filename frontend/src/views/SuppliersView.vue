@@ -67,17 +67,17 @@
           <label class="field">Referencia / factura<input v-model="pForm.reference" /></label>
         </div>
         <div class="table-wrap"><table class="table" style="min-width: 560px">
-          <thead><tr><th>Producto</th><th class="num">Cantidad</th><th class="num">Costo unit.</th><th class="num">Subtotal</th><th></th></tr></thead>
+          <thead><tr><th>Producto</th><th class="num">Cantidad</th><th class="num">Costo unitario</th><th class="num">Subtotal</th><th></th></tr></thead>
           <tbody>
             <tr v-for="(it, i) in pForm.items" :key="i">
               <td>
                 <select v-model="it.product_id" required @change="it.cost = products.find((p) => p.id === it.product_id)?.cost || 0">
                   <option :value="null" disabled>Producto…</option>
-                  <option v-for="p in products" :key="p.id" :value="p.id">{{ p.name }}</option>
+                  <option v-for="p in products" :key="p.id" :value="p.id">{{ p.name }}{{ unitTag(p) }}</option>
                 </select>
               </td>
-              <td><input v-model.number="it.quantity" type="number" min="0.001" step="0.001" required /></td>
-              <td><input v-model.number="it.cost" type="number" min="0" step="0.01" required /></td>
+              <td><input v-model.number="it.quantity" type="number" min="0.001" step="0.001" required :placeholder="`Cantidad${unitTag(productOf(it))}`" :title="`Cantidad${unitTag(productOf(it))}`" /></td>
+              <td><input v-model.number="it.cost" type="number" min="0" step="0.01" required :placeholder="costLabel(it)" :title="costLabel(it)" /></td>
               <td class="num">{{ biz.money(it.quantity * it.cost) }}</td>
               <td><button type="button" class="btn sm danger" @click="pForm.items.splice(i, 1)">✕</button></td>
             </tr>
@@ -111,6 +111,13 @@ const purchases = ref([])
 const products = ref([])
 const sForm = ref(null)
 const pForm = ref(null)
+
+const productOf = (it) => products.value.find((p) => p.id === it.product_id)
+const unitTag = (p) => (p?.unit && p.unit !== 'u' ? ` (${p.unit})` : '')
+const costLabel = (it) => {
+  const p = productOf(it)
+  return p?.unit && p.unit !== 'u' ? `Costo por ${p.unit}` : 'Costo unitario'
+}
 
 async function load() {
   ;[suppliers.value, purchases.value] = await Promise.all([biz.get('suppliers'), biz.get('purchases')])

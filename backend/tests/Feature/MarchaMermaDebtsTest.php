@@ -76,6 +76,13 @@ class MarchaMermaDebtsTest extends TestCase
         return (float) collect($this->api($this->owner, 'GET', 'products')->json())->firstWhere('id', $productId)['stock'];
     }
 
+    /** The blind count of the close: what is really on the shelf (here: what the system says). */
+    private function counts(): array
+    {
+        return collect($this->api($this->owner, 'GET', 'products')->json())
+            ->filter(fn ($p) => $p['track_stock'] && $p['active'])->map(fn ($p) => ['product_id' => $p['id'], 'counted' => $p['stock']])->values()->all();
+    }
+
     private function openCash(User $u): void
     {
         $this->api($u, 'POST', 'cash/open', ['opening_amount' => 100])->assertCreated();
@@ -237,11 +244,13 @@ class MarchaMermaDebtsTest extends TestCase
         $this->api($mesero, 'POST', 'orders', ['type' => 'counter', 'items' => [['product_id' => $p['id'], 'quantity' => 1]],
             'pay' => ['payment_method' => 'cash', 'amount_received' => 999]])->assertForbidden();
 
-        // nor wipe a bill with a 100% discount (a marchado sale would disappear without debt)
+        // nor give discounts at all (a discount can hide a marchado sale): only owner/admin
         $order = $this->order($mesero, [['product_id' => $p['id'], 'quantity' => 1]], fire: true);
-        $this->api($mesero, 'PUT', "orders/{$order['id']}", ['discount' => $p['price']])->assertUnprocessable();
-        $this->api($this->cajero, 'POST', "orders/{$order['id']}/pay", ['payment_method' => 'cash', 'discount' => $p['price']])->assertUnprocessable();
+        $this->api($mesero, 'PUT', "orders/{$order['id']}", ['discount' => 1])->assertUnprocessable();
+        $this->api($this->cajero, 'POST', "orders/{$order['id']}/pay", ['payment_method' => 'cash', 'discount' => 1])->assertUnprocessable();
         $this->api($this->admin, 'PUT', "orders/{$order['id']}", ['discount' => $p['price']])->assertOk()->assertJsonPath('discount_by', $this->admin->id);
+        // the cashier can still charge it with the admin's discount kept as it is
+        $this->api($this->cajero, 'POST', "orders/{$order['id']}/pay", ['payment_method' => 'cash', 'discount' => $p['price']])->assertOk();
 
         // an admin cannot create a second admin (to settle their own debts)
         Sanctum::actingAs($this->admin);
@@ -261,8 +270,8 @@ class MarchaMermaDebtsTest extends TestCase
         $this->deleteJson("/api/businesses/{$this->biz->slug}/members/{$this->cajero->id}")->assertUnprocessable();
 
         $this->openCash($this->cajero);
-        $this->api($this->cajero, 'POST', 'cash/close', ['closing_amount' => 100])->assertOk();
-        $this->api($this->cajero, 'POST', 'cash/close', ['closing_amount' => 100])->assertUnprocessable();
+        $this->api($this->cajero, 'POST', 'cash/close', ['closing_amount' => 100, 'counts' => $this->counts()])->assertOk();
+        $this->api($this->cajero, 'POST', 'cash/close', ['closing_amount' => 100, 'counts' => $this->counts()])->assertUnprocessable();
     }
 
     public function test_paying_the_full_amount_closes_the_debt_and_an_admin_cannot_settle_their_own(): void
@@ -279,7 +288,7 @@ class MarchaMermaDebtsTest extends TestCase
     public function test_cash_shortage_at_close_becomes_a_debt_of_the_shift_holder(): void
     {
         $this->openCash($this->cajero);
-        $res = $this->api($this->cajero, 'POST', 'cash/close', ['closing_amount' => 90])->assertOk(); // expected 100
+        $res = $this->api($this->cajero, 'POST', 'cash/close', ['closing_amount' => 90, 'counts' => $this->counts()])->assertOk(); // expected 100
         $this->assertSame('cash_shortage', $res->json('debt.kind'));
         $this->assertSame($this->cajero->id, $res->json('debt.user_id'));
         $this->assertEqualsWithDelta(10, $res->json('debt.amount'), 0.001);
@@ -289,9 +298,9 @@ class MarchaMermaDebtsTest extends TestCase
 
         // surplus and exact counts create nothing; an admin may choose who answers
         $this->openCash($this->admin);
-        $this->assertNull($this->api($this->admin, 'POST', 'cash/close', ['closing_amount' => 120])->json('debt'));
+        $this->assertNull($this->api($this->admin, 'POST', 'cash/close', ['closing_amount' => 120, 'counts' => $this->counts()])->json('debt'));
         $this->openCash($this->cajero);
-        $r = $this->api($this->admin, 'POST', 'cash/close', ['closing_amount' => 50, 'responsible_user_id' => $this->admin->id])->assertOk();
+        $r = $this->api($this->admin, 'POST', 'cash/close', ['closing_amount' => 50, 'responsible_user_id' => $this->admin->id, 'counts' => $this->counts()])->assertOk();
         $this->assertSame($this->admin->id, $r->json('debt.user_id'));
     }
 

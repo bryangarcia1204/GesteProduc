@@ -11,7 +11,7 @@ class Order extends TenantModel
     {
         return [
             'subtotal' => 'float', 'discount' => 'float', 'total' => 'float',
-            'amount_received' => 'float', 'paid_at' => 'datetime', 'fired_at' => 'datetime', 'cancelled_at' => 'datetime',
+            'amount_received' => 'float', 'fund_used' => 'float', 'paid_at' => 'datetime', 'fired_at' => 'datetime', 'cancelled_at' => 'datetime',
         ];
     }
 

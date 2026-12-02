@@ -43,8 +43,9 @@ class TenantManager
     public const TABLES = [
         'categories', 'dining_tables', 'customers', 'suppliers', 'products',
         'cash_sessions', 'cash_movements', 'orders', 'order_items', 'stock_movements',
-        'customer_payments', 'reservations', 'purchases', 'purchase_items',
+        'customer_payments', 'customer_fund_movements', 'reservations', 'purchases', 'purchase_items',
         'wastes', 'staff_debts', 'debt_payments',
+        'recipes', 'recipe_items', 'order_item_ingredients', 'shift_findings',
     ];
 
     private ?Business $current = null;

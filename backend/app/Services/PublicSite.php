@@ -87,7 +87,7 @@ class PublicSite
      */
     public function catalog(): array
     {
-        $products = Product::where('active', true)->orderBy('name')
+        $products = Product::where('active', true)->where('is_ingredient', false)->orderBy('name')
             ->get(['id', 'category_id', 'name', 'price', 'stock', 'track_stock', 'description', 'image_url']);
 
         $categories = Category::orderBy('position')->orderBy('name')->get(['id', 'name', 'color'])
