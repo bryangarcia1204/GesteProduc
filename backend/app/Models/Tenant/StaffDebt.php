@@ -13,7 +13,7 @@ class StaffDebt extends TenantModel
 {
     public const OPEN = ['open', 'recovery_reported'];
 
-    protected $appends = ['balance', 'overdue'];
+    protected $appends = ['balance', 'overdue', 'pending_amount'];
 
     protected function casts(): array
     {
@@ -32,6 +32,12 @@ class StaffDebt extends TenantModel
     public function getOverdueAttribute(): bool
     {
         return $this->due_at !== null && in_array($this->status, self::OPEN, true) && $this->due_at->isPast();
+    }
+
+    /** Card / transfer payments waiting for an owner/admin confirmation (they do not reduce the balance yet). */
+    public function getPendingAmountAttribute(): float
+    {
+        return round((float) $this->payments->where('status', DebtPayment::PENDING)->sum('amount'), 2);
     }
 
     public function payments(): HasMany

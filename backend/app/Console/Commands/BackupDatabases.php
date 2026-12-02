@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Models\Business;
 use App\Models\User;
 use App\Services\TenantManager;
 use Illuminate\Console\Command;
@@ -11,7 +12,8 @@ use Symfony\Component\Process\Process;
 use Throwable;
 
 /**
- * Consistent copy of the central database and of every owner's database.
+ * Consistent copy of the central database, of every owner's database and of the
+ * old per-business databases that have not been moved yet (gp:consolidate).
  *
  *  - SQLite: VACUUM INTO (safe while the app is running).
  *  - MySQL / PostgreSQL: mysqldump / pg_dump, if installed on the server.
@@ -23,7 +25,7 @@ class BackupDatabases extends Command
 {
     protected $signature = 'gp:backup {--keep= : Copias a conservar}';
 
-    protected $description = 'Respalda la base de datos central y la de cada dueño';
+    protected $description = 'Respalda la base de datos central, la de cada dueño y las BD viejas por negocio aún sin pasar';
 
     public function handle(TenantManager $tenants): int
     {
@@ -50,6 +52,24 @@ class BackupDatabases extends Command
             } catch (Throwable $e) {
                 $failed++;
                 $this->error("✘ dueño #{$owner->id}: ".$e->getMessage());
+            }
+        }
+
+        // old per-business databases still in use (not consolidated yet): their data lives only there
+        $legacy = Business::whereNotNull('db_name')->get();
+        if ($legacy->isNotEmpty()) {
+            File::ensureDirectoryExists($dir.'/legacy', 0750);
+        }
+        foreach ($legacy as $business) {
+            try {
+                $tenants->legacyConnection($business);
+                $this->dump('legacy', config('database.connections.legacy'), $dir.'/legacy/business-'.$business->id.'-'.$business->slug);
+                $this->line("✔ negocio {$business->slug} (BD vieja sin pasar)");
+            } catch (Throwable $e) {
+                $failed++;
+                $this->error("✘ negocio {$business->slug} (BD vieja): ".$e->getMessage());
+            } finally {
+                DB::purge('legacy');
             }
         }
 

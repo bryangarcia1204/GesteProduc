@@ -23,7 +23,7 @@
         <table class="table">
           <thead><tr>
             <th>Producto</th><th>Categoría</th><th v-if="biz.has('barcode')">Código</th>
-            <th v-if="tab !== 'ingredients'" class="num">Precio</th><th class="num">{{ tab === 'ingredients' ? 'Costo por unidad' : 'Costo' }}</th><th v-if="tab !== 'ingredients'" class="num">Margen</th><th class="num">Stock</th><th>Estado</th><th></th>
+            <th v-if="tab !== 'ingredients'" class="num">Precio</th><th v-if="seesCosts" class="num">{{ tab === 'ingredients' ? 'Costo por unidad' : 'Costo' }}</th><th v-if="seesCosts && tab !== 'ingredients'" class="num">Margen</th><th class="num">Stock</th><th>Estado</th><th></th>
           </tr></thead>
           <tbody>
             <tr v-for="p in filtered" :key="p.id">
@@ -31,8 +31,17 @@
               <td><span v-if="p.category" class="dot" :style="{ background: p.category.color }" />{{ p.category?.name || '—' }}</td>
               <td v-if="biz.has('barcode')" class="small">{{ p.barcode || '—' }}</td>
               <td v-if="tab !== 'ingredients'" class="num">{{ biz.money(p.price) }}</td>
-              <td class="num muted">{{ biz.money(p.cost) }}<span v-if="p.is_ingredient" class="small"> / {{ p.unit || 'u' }}</span></td>
-              <td v-if="tab !== 'ingredients'" class="num">{{ p.price ? Math.round(((p.price - p.cost) / p.price) * 100) : 0 }}%</td>
+              <td v-if="seesCosts" class="num muted">
+                {{ biz.unitCost(p.cost) }}<span v-if="p.is_ingredient" class="small"> / {{ p.unit || 'u' }}</span>
+                <div v-if="p.recipe_cost != null" class="small rcost">
+                  <span v-if="p.cost_from_recipe" class="badge ok" title="El costo se actualiza solo cuando cambian la receta o el costo de sus insumos">↻ De la receta</span>
+                  <template v-else>
+                    Receta: {{ biz.unitCost(p.recipe_cost) }}
+                    <button v-if="Math.abs(p.recipe_cost - (p.cost || 0)) > 0.0000005" class="btn sm" title="Guardar el costo estimado de la receta como costo del producto" @click="useRecipeCost(p)">Usar este costo</button>
+                  </template>
+                </div>
+              </td>
+              <td v-if="seesCosts && tab !== 'ingredients'" class="num">{{ p.price ? Math.round(((p.price - (p.cost || 0)) / p.price) * 100) : 0 }}%</td>
               <td class="num"><span v-if="p.track_stock" :class="{ low: p.stock <= p.min_stock }">{{ +p.stock }}<span v-if="p.is_ingredient"> {{ p.unit || 'u' }}</span></span><span v-else class="muted">—</span></td>
               <td><span class="badge" :class="p.active ? 'ok' : ''">{{ p.active ? 'Activo' : 'Inactivo' }}</span></td>
               <td class="num">
@@ -60,8 +69,15 @@
           <select v-model="form.unit"><option v-for="u in UNITS" :key="u[0]" :value="u[0]">{{ u[1] }} ({{ u[0] }})</option></select>
         </label>
         <label v-if="!form.is_ingredient" class="field">Precio de venta<input v-model.number="form.price" type="number" step="0.01" min="0" required /></label>
-        <label class="field">{{ form.is_ingredient ? `Costo por ${unitName(form.unit)}` : 'Costo' }}<input v-model.number="form.cost" type="number" :step="form.is_ingredient ? 0.0001 : 0.01" min="0" /></label>
-        <p v-if="form.is_ingredient" class="small muted" style="grid-column: 1 / -1; margin: 0">El costo es por unidad de medida ({{ form.unit }}); el stock y las recetas se expresan en la misma unidad. El precio de venta no aplica a un insumo.</p>
+        <label class="field">{{ form.is_ingredient ? `Costo por ${unitName(form.unit)}` : 'Costo' }}<input v-model.number="form.cost" type="number" step="0.000001" min="0" :disabled="!!form.cost_from_recipe" /></label>
+        <label v-if="!form.is_ingredient && form.id && recipesByProduct[form.id]?.length" class="check" style="grid-column: 1 / -1">
+          <input v-model="form.cost_from_recipe" type="checkbox" /> Costo desde la receta (se actualiza solo cuando cambian la receta o el costo de sus insumos)
+        </label>
+        <p v-if="form.is_ingredient" class="small muted" style="grid-column: 1 / -1; margin: 0">El costo y el stock son por unidad de medida ({{ form.unit }}). Las recetas pueden usar otra unidad del mismo tipo (por ejemplo gramos de un insumo que se compra por kilo). El precio de venta no aplica a un insumo.</p>
+        <p v-if="form.is_ingredient && form.id && form._unit && form.unit !== form._unit" class="small" style="grid-column: 1 / -1; margin: 0">
+          <template v-if="sameFamily(form._unit, form.unit)">Al guardar, el stock, el mínimo y el costo se convierten de {{ form._unit }} a {{ form.unit }} (si no cambias el costo, se recalcula solo). Las recetas conservan su unidad.</template>
+          <template v-else>Cambiar de {{ form._unit }} a {{ form.unit }} no convierte nada; si el insumo ya se usa en recetas o consumos solo puede cambiar a una unidad del mismo tipo.</template>
+        </p>
         <label v-if="!form.id && form.track_stock" class="field">Stock inicial<input v-model.number="form.stock" type="number" step="0.001" /></label>
         <label v-if="form.track_stock" class="field">Stock mínimo<input v-model.number="form.min_stock" type="number" step="0.001" min="0" /></label>
         <label class="field" style="grid-column: 1 / -1">Descripción (página pública)<textarea v-model="form.description" rows="2" maxlength="1000" placeholder="Ingredientes, tamaño, presentación…" /></label>
@@ -96,20 +112,29 @@
             <div style="grid-column: 1 / -1">
               <strong>Ingredientes (por unidad elaborada)</strong>
               <div v-for="(it, i) in cur.items" :key="i" class="row ingrow">
-                <select v-model="it.ingredient_id" class="ingsel">
+                <select v-model="it.ingredient_id" class="ingsel" @change="it.unit = ingUnit(it.ingredient_id) || 'u'">
                   <option :value="null" disabled>Insumo…</option>
                   <option v-for="g in ingredientsList" :key="g.id" :value="g.id" :disabled="usedElsewhere(it, g.id)">{{ g.name }} ({{ g.unit || 'u' }})</option>
                 </select>
                 <input v-model.number="it.quantity" type="number" min="0.001" step="0.001" class="ingqty" placeholder="Cant." />
-                <span class="small muted ingunit">{{ ingUnit(it.ingredient_id) }}</span>
+                <select v-model="it.unit" class="ingunit" :disabled="!it.ingredient_id" title="Unidad de la receta (se convierte a la del insumo)">
+                  <option v-for="u in unitsFor(it.ingredient_id)" :key="u" :value="u">{{ u }}</option>
+                </select>
+                <span class="small muted lcost">{{ it.ingredient_id ? biz.unitCost(lineCost(it)) : '' }}</span>
                 <button type="button" class="btn sm danger" @click="cur.items.splice(i, 1)">✕</button>
               </div>
-              <button type="button" class="btn sm" style="margin-top: .5rem" @click="cur.items.push({ ingredient_id: null, quantity: 1 })">＋ Ingrediente</button>
+              <button type="button" class="btn sm" style="margin-top: .5rem" @click="cur.items.push({ ingredient_id: null, quantity: 1, unit: null })">＋ Ingrediente</button>
             </div>
             <div class="small" style="grid-column: 1 / -1">
-              Costo estimado por unidad: <strong>{{ biz.money(curCost) }}</strong>
+              Costo estimado por unidad: <strong>{{ biz.unitCost(curCost) }}</strong>
               · Precio de venta: <strong>{{ biz.money(rp.product.price) }}</strong>
               <span v-if="rp.product.price"> · Margen: <strong :class="{ low: curCost > rp.product.price }">{{ Math.round(((rp.product.price - curCost) / rp.product.price) * 100) }}%</strong></span>
+            </div>
+            <div v-if="cur.is_default && cur.id && rpProduct" class="small row" style="grid-column: 1 / -1; gap: .5rem">
+              <span>Costo guardado del producto: <strong>{{ biz.unitCost(rpProduct.cost) }}</strong></span>
+              <span v-if="rpProduct.cost_from_recipe" class="badge ok">↻ Se actualiza con la receta</span>
+              <button v-else type="button" class="btn sm" title="Guarda el costo de la receta base (ya guardada) como costo del producto" @click="useRecipeCost(rpProduct)">Usar este costo</button>
+              <label class="check"><input type="checkbox" :checked="!!rpProduct.cost_from_recipe" @change="useRecipeCost(rpProduct, $event.target.checked)" /> Mantener sincronizado</label>
             </div>
           </div>
         </template>
@@ -152,6 +177,12 @@ const recipes = ref([])
 const rp = ref(null)
 let draftKey = 0
 const canRecipes = computed(() => biz.has('kitchen') && biz.can('owner', 'admin'))
+// the API only sends costs to owner / admin
+const seesCosts = computed(() => biz.can('owner', 'admin'))
+// unit families and their factor to the base unit (g, ml, u): a recipe line converts to its ingredient's unit
+const UNIT_INFO = { u: ['count', 1], g: ['mass', 1], kg: ['mass', 1000], lb: ['mass', 453.59237], oz: ['mass', 28.349523125], ml: ['volume', 1], l: ['volume', 1000], cda: ['volume', 15], cdta: ['volume', 5], taza: ['volume', 240] }
+const sameFamily = (a, b) => !!UNIT_INFO[a] && UNIT_INFO[a][0] === UNIT_INFO[b]?.[0]
+const unitFactor = (from, to) => (sameFamily(from, to) ? UNIT_INFO[from][1] / UNIT_INFO[to][1] : 1)
 const products = ref([])
 const categories = ref([])
 const search = ref('')
@@ -177,6 +208,12 @@ async function load() {
   ;[products.value, categories.value] = await Promise.all([biz.get('products'), biz.get('categories')])
   if (canRecipes.value) await loadRecipes()
 }
+const loadProducts = async () => { products.value = await biz.get('products') }
+
+/** "Usar este costo": the default recipe's cost becomes the product's; sync keeps it following the recipe. */
+async function useRecipeCost(p, sync = false) {
+  if (await attempt(() => biz.post(`products/${p.id}/recipe-cost`, { sync }), sync ? 'El costo seguirá a la receta' : 'Costo actualizado')) await loadProducts()
+}
 
 async function loadRecipes() {
   recipes.value = (await attempt(() => biz.get('recipes'))) || []
@@ -189,12 +226,12 @@ function onIngredient() {
 
 function edit(p) {
   form.value = p
-    ? { ...p, is_ingredient: !!p.is_ingredient, unit: p.unit || 'u' }
+    ? { ...p, is_ingredient: !!p.is_ingredient, unit: p.unit || 'u', _unit: p.unit || 'u', cost_from_recipe: !!p.cost_from_recipe }
     : { name: '', category_id: cat.value, barcode: '', price: 0, cost: 0, stock: 0, min_stock: 0, track_stock: true, send_to_kitchen: false, active: true, description: '', image_url: '', is_ingredient: tab.value === 'ingredients' && biz.has('kitchen'), unit: 'u' }
 }
 
 async function save() {
-  const f = { ...form.value, is_ingredient: !!form.value.is_ingredient, unit: form.value.unit || 'u', barcode: form.value.barcode || null, image_url: form.value.image_url || null, description: form.value.description || null }
+  const f = { ...form.value, is_ingredient: !!form.value.is_ingredient, cost_from_recipe: !!form.value.cost_from_recipe, unit: form.value.unit || 'u', barcode: form.value.barcode || null, image_url: form.value.image_url || null, description: form.value.description || null }
   if (f.is_ingredient) { f.track_stock = true; f.send_to_kitchen = false; f.price = Number(f.price) || 0 }
   const r = await attempt(() => (f.id ? biz.put(`products/${f.id}`, f) : biz.post('products', f)), 'Producto guardado')
   if (r) { form.value = null; load() }
@@ -222,25 +259,36 @@ const mkDraft = (r) => ({
   is_default: !!r?.is_default,
   prep_minutes: r?.prep_minutes ?? null,
   notes: r?.notes || '',
-  items: (r?.items || []).map((i) => ({ ingredient_id: i.ingredient_id, quantity: +i.quantity })),
+  items: (r?.items || []).map((i) => ({ ingredient_id: i.ingredient_id, quantity: +i.quantity, unit: i.unit || i.ingredient_unit || null })),
 })
 function openRecipe(p) {
   const list = (recipesByProduct.value[p.id] || []).map(mkDraft)
-  if (!list.length) list.push({ ...mkDraft(), is_default: true, items: [{ ingredient_id: null, quantity: 1 }] })
+  if (!list.length) list.push({ ...mkDraft(), is_default: true, items: [{ ingredient_id: null, quantity: 1, unit: null }] })
   rp.value = { product: p, drafts: list, sel: Math.max(0, list.findIndex((d) => d.is_default)) }
 }
 function addDraft() {
-  rp.value.drafts.push({ ...mkDraft(), items: [{ ingredient_id: null, quantity: 1 }] })
+  rp.value.drafts.push({ ...mkDraft(), items: [{ ingredient_id: null, quantity: 1, unit: null }] })
   rp.value.sel = rp.value.drafts.length - 1
 }
 const ingById = (id) => ingredientsList.value.find((g) => g.id === id)
 const ingUnit = (id) => ingById(id)?.unit || ''
 const usedElsewhere = (it, id) => cur.value.items.some((o) => o !== it && o.ingredient_id === id)
-const curCost = computed(() => (cur.value?.items || []).reduce((t, i) => t + (Number(i.quantity) || 0) * Number(ingById(i.ingredient_id)?.cost || 0), 0))
+const unitsFor = (id) => {
+  const u = ingUnit(id) || 'u'
+  return Object.keys(UNIT_INFO).filter((k) => sameFamily(k, u))
+}
+// cost of a recipe line: its quantity converted to the ingredient's unit × the ingredient's cost
+const lineCost = (it) => {
+  const g = ingById(it.ingredient_id)
+  if (!g) return 0
+  return (Number(it.quantity) || 0) * unitFactor(it.unit || g.unit || 'u', g.unit || 'u') * Number(g.cost || 0)
+}
+const curCost = computed(() => (cur.value?.items || []).reduce((t, i) => t + lineCost(i), 0))
+const rpProduct = computed(() => (rp.value ? products.value.find((p) => p.id === rp.value.product.id) || rp.value.product : null))
 
 // Recarga las recetas y reconstruye las pestañas del modal, seleccionando `selectId`.
 async function refreshRecipeModal(selectId, savedKey = null) {
-  await loadRecipes()
+  await Promise.all([loadRecipes(), loadProducts()]) // a product may follow its recipe's cost
   if (!rp.value) return
   // keep the edits of the other tabs: only the one that was just saved takes the server's data
   const prev = rp.value.drafts
@@ -250,7 +298,7 @@ async function refreshRecipeModal(selectId, savedKey = null) {
     if (old) { old.is_default = sd.is_default; return old }
     return sd
   }).concat(prev.filter((p) => p.id == null && p.key !== savedKey))
-  if (!list.length) list.push({ ...mkDraft(), is_default: true, items: [{ ingredient_id: null, quantity: 1 }] })
+  if (!list.length) list.push({ ...mkDraft(), is_default: true, items: [{ ingredient_id: null, quantity: 1, unit: null }] })
   const i = list.findIndex((d) => d.id === selectId)
   rp.value.drafts = list
   rp.value.sel = i >= 0 ? i : Math.max(0, list.findIndex((d) => d.is_default))
@@ -264,7 +312,7 @@ async function saveRecipe() {
     name: d.name || null,
     prep_minutes: d.prep_minutes === '' || d.prep_minutes == null ? null : d.prep_minutes,
     notes: d.notes || null,
-    items: items.map((i) => ({ ingredient_id: i.ingredient_id, quantity: Number(i.quantity) || 0 })),
+    items: items.map((i) => ({ ingredient_id: i.ingredient_id, quantity: Number(i.quantity) || 0, unit: i.unit || null })),
   }
   const r = await attempt(() => (d.id ? biz.put(`recipes/${d.id}`, body) : biz.post('recipes', { ...body, product_id: rp.value.product.id })), 'Receta guardada')
   if (r) await refreshRecipeModal(d.id ?? r.id, d.key)
@@ -296,6 +344,8 @@ onMounted(load)
 .ingrow { margin-top: .4rem; flex-wrap: nowrap; }
 .ingsel { flex: 1 1 0; min-width: 0; }
 .ingqty { width: 90px; flex: none; }
-.ingunit { width: 2.5rem; flex: none; }
+.ingunit { width: 4.5rem; flex: none; }
+.lcost { width: 5.5rem; flex: none; text-align: right; }
+.rcost { margin-top: .2rem; }
 .color { width: 44px; padding: 2px; height: 36px; }
 </style>

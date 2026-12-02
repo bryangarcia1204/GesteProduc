@@ -54,10 +54,15 @@ node portals.mjs
 
 # Tras actualizar el código: migrar también la BD de cada dueño
 cd backend
-php artisan tenants:migrate
+php artisan tenants:migrate            # todas; o solo un dueño: tenants:migrate 12 / tenants:migrate mi-negocio
 
 # Una sola vez, si vienes de la versión con una BD por negocio: pasa sus datos a la BD del dueño
-# (idempotente; --dry-run simula; --archive mueve las BD viejas a storage/app/tenants/legacy)
+# (idempotente; --dry-run simula). Antes, `php artisan gp:backup` (respalda también las BD viejas aún sin pasar).
+# Cada negocio solo deja su BD vieja cuando los conteos de filas de la copia coinciden.
+#   --finish       si un paso se cortó tras copiar: solo lo completa (sin copiar de nuevo), si los conteos coinciden
+#   --archive      SQLite: mueve las BD viejas a storage/app/tenants/legacy (MySQL/PostgreSQL: no hace nada)
+#   --drop-legacy  cualquier motor: borra la BD vieja (DROP DATABASE en MySQL/PostgreSQL) tras verificar la copia;
+#                  pide confirmación por negocio salvo --force
 php artisan gp:consolidate
 ```
 

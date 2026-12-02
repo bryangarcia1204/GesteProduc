@@ -36,7 +36,7 @@
                 <span v-else-if="p.stock <= p.min_stock" class="badge warn">⚠ Bajo</span>
                 <span v-else class="badge ok">✔ OK</span>
               </td>
-              <td class="num">{{ biz.money(p.stock * p.cost) }}</td>
+              <td class="num">{{ biz.money(p.stock * (p.cost || 0)) }}<div v-if="p.cost != null" class="small muted">{{ biz.unitCost(p.cost) }} / {{ unitOf(p) }}</div></td>
               <td class="num">
                 <button class="btn sm" @click="adjust = { product: p, type: 'in', quantity: 1, reason: '', responsible: '' }">Ajustar</button>
                 <button v-if="isAdmin" class="btn sm" style="margin-left: .3rem" @click="openWaste(p)">Registrar merma</button>
@@ -49,35 +49,63 @@
     </div>
 
     <template v-else-if="tab === 'waste'">
+      <form class="row wrange" @submit.prevent="loadWaste(1)">
+        <label class="field">Desde<input v-model="wrange.from" type="date" required /></label>
+        <label class="field">Hasta<input v-model="wrange.to" type="date" required /></label>
+        <button class="btn">Filtrar</button>
+        <button type="button" class="btn ghost" @click="thisMonth(); loadWaste(1)">Este mes</button>
+      </form>
       <div class="grid grid-tiles">
         <StatTile label="Costo total de merma" :value="biz.money(waste.total_cost || 0)" :hint="range" tone="danger" />
+        <StatTile label="Registros" :value="String(waste.count || 0)" hint="Los totales cubren todo el periodo" />
       </div>
-      <div v-if="reasonChips.length" class="row" style="margin: .8rem 0; flex-wrap: wrap">
-        <span v-for="c in reasonChips" :key="c.key" class="badge">{{ c.label }}: {{ biz.money(c.cost) }}</span>
+      <div v-if="reasonRows.length" class="card table-wrap" style="margin-top: .8rem">
+        <h3>Por motivo</h3>
+        <table class="table">
+          <thead><tr><th>Motivo</th><th class="num">Registros</th><th>Cantidad por unidad</th><th class="num">Costo</th></tr></thead>
+          <tbody>
+            <tr v-for="r in reasonRows" :key="r.key">
+              <td><span class="badge warn">{{ r.label }}</span></td>
+              <td class="num">{{ r.count }}</td>
+              <td class="small">{{ r.units.map((u) => `${+u.quantity} ${u.unit}`).join(' · ') }}</td>
+              <td class="num">{{ biz.money(r.cost) }}</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
       <div class="card table-wrap" style="margin-top: .8rem">
         <div v-if="isAdmin" class="row" style="margin-bottom: .6rem">
           <button class="btn primary" @click="openWaste(null)">Registrar merma</button>
         </div>
         <table class="table">
-          <thead><tr><th>Fecha</th><th>Producto</th><th class="num">Cantidad</th><th>Motivo</th><th class="num">Costo</th><th>Notas</th></tr></thead>
+          <thead><tr><th>Fecha</th><th>Producto</th><th class="num">Cantidad</th><th>Motivo</th><th>Pedido</th><th class="num">Costo</th><th>Notas</th></tr></thead>
           <tbody>
             <tr v-for="w in waste.items" :key="w.id">
               <td class="small">{{ new Date(w.created_at).toLocaleString('es') }}</td>
               <td>{{ w.name }}</td>
-              <td class="num">{{ +w.quantity }}{{ uSuffix(prodById[w.product_id]) }}</td>
+              <!-- the unit the merma was recorded in (a later kg → g change of the product does not re-label it) -->
+              <td class="num">{{ +w.quantity }}{{ w.unit ? (w.unit !== 'u' ? ` ${w.unit}` : '') : uSuffix(prodById[w.product_id]) }}</td>
               <td><span class="badge warn">{{ WASTE_REASONS[w.reason] || w.reason }}</span></td>
+              <td class="small">
+                <button v-if="w.order_id && isAdmin" class="btn sm ghost" title="Historial de la orden (ediciones, cocina, anulación)" @click="historyOf = w.order_id">🕘 #{{ w.order_code || w.order_id }}</button>
+                <template v-else>{{ w.order_id ? `#${w.order_code || w.order_id}` : '—' }}</template>
+              </td>
               <td class="num">{{ biz.money(w.total_cost) }}</td>
               <td class="small muted">
                 {{ w.notes }}
-                <span v-if="w.source === 'cancelled_order' && w.order_id"> Pedido #{{ w.order_id }}</span>
+                <span v-if="w.source === 'cancelled_order' && w.order_id"> Pedido #{{ w.order_code || w.order_id }} anulado</span>
                 <span v-else-if="w.source === 'prep'"> Perdido en preparación: los insumos ya se habían usado y no se cobra a nadie.</span>
                 <span v-if="!w.stock_adjusted"> · no ajusta stock</span>
               </td>
             </tr>
           </tbody>
         </table>
-        <div v-if="!waste.items.length" class="empty">Sin merma registrada</div>
+        <div v-if="!waste.items.length" class="empty">Sin merma en este periodo</div>
+        <div v-if="waste.last_page > 1" class="row pager">
+          <button class="btn sm" :disabled="waste.page <= 1" @click="loadWaste(waste.page - 1)">← Anterior</button>
+          <span class="small muted">Página {{ waste.page }} de {{ waste.last_page }} · {{ waste.count }} registros</span>
+          <button class="btn sm" :disabled="waste.page >= waste.last_page" @click="loadWaste(waste.page + 1)">Siguiente →</button>
+        </div>
       </div>
     </template>
 
@@ -145,6 +173,8 @@
         <button class="btn primary" form="wform">Registrar</button>
       </template>
     </Modal>
+
+    <OrderHistory v-if="isAdmin" :open="!!historyOf" :order-id="historyOf" @close="historyOf = null" />
   </div>
 </template>
 
@@ -155,6 +185,7 @@ import api, { attempt } from '../api'
 import { toast } from '../composables/toast'
 import Modal from '../components/Modal.vue'
 import StatTile from '../components/StatTile.vue'
+import OrderHistory from '../components/OrderHistory.vue'
 
 const biz = useBusiness()
 const products = ref([])
@@ -167,13 +198,24 @@ const adjust = ref(null)
 const typeLabels = { in: 'Entrada', out: 'Salida', adjust: 'Conteo', sale: 'Venta', purchase: 'Compra', production: 'Elaboración', return: 'Devolución', waste: 'Merma' }
 const WASTE_REASONS = { breakage: 'Rotura', expired: 'Vencido', spoiled: 'Dañado', prep_error: 'Error de preparación', cancelled_order: 'Pedido anulado', other: 'Otro' }
 const isAdmin = computed(() => biz.can('owner', 'admin'))
+const historyOf = ref(null) // order whose history is open (owner / admin)
 const members = ref([])
-const waste = ref({ total_cost: 0, by_reason: {}, items: [] })
+const waste = ref({ total_cost: 0, count: 0, by_reason: {}, items: [], page: 1, last_page: 1 })
 const wform = ref(null)
-const range = 'Últimos 300 registros'
+// periodo de la merma: por defecto el mes en curso (fechas locales, no UTC)
+const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+const wrange = ref({ from: '', to: '' })
+function thisMonth() {
+  const now = new Date()
+  wrange.value = { from: ymd(new Date(now.getFullYear(), now.getMonth(), 1)), to: ymd(now) }
+}
+thisMonth()
+const fmtDay = (s) => (s ? new Date(`${s}T00:00:00`).toLocaleDateString('es', { day: 'numeric', month: 'short', year: 'numeric' }) : '')
+const range = computed(() => (waste.value.from ? `Del ${fmtDay(waste.value.from)} al ${fmtDay(waste.value.to)}` : ''))
 
-const reasonChips = computed(() =>
-  Object.entries(waste.value.by_reason || {}).map(([key, v]) => ({ key, label: WASTE_REASONS[key] || key, quantity: v.quantity, cost: v.cost })),
+// cantidades por motivo y unidad (sumar kg con unidades no tiene sentido); el costo sí se suma por motivo
+const reasonRows = computed(() =>
+  Object.entries(waste.value.by_reason || {}).map(([key, v]) => ({ key, label: WASTE_REASONS[key] || key, count: v.count, units: v.units || [], cost: v.cost })),
 )
 const shortage = computed(() => {
   const a = adjust.value
@@ -195,7 +237,7 @@ const selectedWasteProduct = computed(() => wform.value?.product || prodById.val
 
 const tracked = computed(() => products.value.filter((p) => p.track_stock))
 const lowCount = computed(() => tracked.value.filter((p) => p.stock <= p.min_stock).length)
-const value = computed(() => tracked.value.reduce((a, p) => a + Math.max(0, p.stock) * p.cost, 0))
+const value = computed(() => tracked.value.reduce((a, p) => a + Math.max(0, p.stock) * (p.cost || 0), 0))
 const rows = computed(() => {
   const s = search.value.toLowerCase()
   return tracked.value.filter((p) => (kind.value === 'all' || (kind.value === 'ingredient') === !!p.is_ingredient) && (!onlyLow.value || p.stock <= p.min_stock) && (!s || p.name.toLowerCase().includes(s)))
@@ -204,7 +246,10 @@ const rows = computed(() => {
 const load = async () => { products.value = await biz.get('products') }
 const loadMoves = async () => { moves.value = await biz.get('inventory/movements') }
 
-const loadWaste = async () => { waste.value = await biz.get('inventory/waste') }
+async function loadWaste(page = 1) {
+  const r = await attempt(() => biz.get('inventory/waste', { from: wrange.value.from, to: wrange.value.to, page, per_page: 50 }))
+  if (r) waste.value = r
+}
 
 async function saveAdjust() {
   const a = adjust.value
@@ -239,4 +284,7 @@ onMounted(() => {
 <style scoped>
 .diff { padding: .6rem; border-radius: 8px; }
 .diff.bad { background: #fee2e2; }
+.wrange { gap: .6rem; align-items: flex-end; flex-wrap: wrap; margin-bottom: .8rem; }
+.wrange .field { min-width: 150px; }
+.pager { gap: .6rem; justify-content: center; margin-top: .6rem; }
 </style>

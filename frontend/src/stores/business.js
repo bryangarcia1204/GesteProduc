@@ -39,5 +39,24 @@ export const useBusiness = defineStore('business', {
         return `${this.current?.currency || ''} ${n.toFixed(2)}`
       }
     },
+    /**
+     * Unit costs (per g, per ml…): like money(), but keeps up to 6 decimals when the value has
+     * fractions of a cent (0,0021 or 0,00199 per g would show as 0,00 with money()). Costs are
+     * stored with 6 decimals, so a kg → g conversion (÷ 1000) does not lose digits.
+     */
+    unitCost(v) {
+      const n = Number(v || 0)
+      const fractionOfCent = Math.abs(n * 100 - Math.round(n * 100)) > 1e-7
+      const currency = this.current?.currency || 'USD'
+      try {
+        const base = new Intl.NumberFormat('es', { style: 'currency', currency })
+        const min = base.resolvedOptions().minimumFractionDigits
+        return fractionOfCent
+          ? new Intl.NumberFormat('es', { style: 'currency', currency, minimumFractionDigits: min, maximumFractionDigits: Math.max(min, 6) }).format(n)
+          : base.format(n)
+      } catch {
+        return `${this.current?.currency || ''} ${fractionOfCent ? String(+n.toFixed(6)) : n.toFixed(2)}`
+      }
+    },
   },
 })

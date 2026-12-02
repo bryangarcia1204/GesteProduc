@@ -6,6 +6,7 @@ use App\Models\Tenant\Product;
 use App\Models\Tenant\Purchase;
 use App\Models\Tenant\StockMovement;
 use App\Models\Tenant\Supplier;
+use App\Services\RecipeCosting;
 use Illuminate\Http\Request;
 
 /** Suppliers and purchases (restock inventory). */
@@ -62,6 +63,8 @@ class SupplierController extends TenantController
             $total = 0;
 
             foreach ($data['items'] as $row) {
+                // unit cost with 6 decimals (an input bought by the gram costs fractions of a cent)
+                $row['cost'] = round((float) $row['cost'], 6);
                 $lineTotal = round($row['quantity'] * $row['cost'], 2);
                 $total += $lineTotal;
                 $purchase->items()->create($row + ['total' => $lineTotal]);
@@ -71,7 +74,11 @@ class SupplierController extends TenantController
                 if ($data['update_cost'] ?? true) {
                     $product->cost = $row['cost'];
                 }
+                $costChanged = $product->isDirty('cost');
                 $product->save();
+                if ($costChanged && $product->is_ingredient) {
+                    app(RecipeCosting::class)->syncForIngredient($product->id); // products whose cost follows their recipe
+                }
 
                 StockMovement::create([
                     'product_id' => $product->id, 'type' => 'purchase', 'quantity' => $row['quantity'],

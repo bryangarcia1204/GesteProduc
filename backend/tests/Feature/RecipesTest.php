@@ -122,7 +122,8 @@ class RecipesTest extends TestCase
         $sellable = collect($this->api($this->cajero, 'GET', 'products?active_only=1')->json())->pluck('id');
         $this->assertFalse($sellable->contains($this->flour['id']));
         $this->assertTrue($sellable->contains($this->dish['id']));
-        $this->assertSame(['Harina', 'Leche', 'Leche de avena'], collect($this->api($this->owner, 'GET', 'products?kind=ingredient')->json())->pluck('name')->sort()->values()->all());
+        // the demo data brings its own sample inputs too
+        $this->assertEmpty(array_diff(['Harina', 'Leche', 'Leche de avena'], collect($this->api($this->owner, 'GET', 'products?kind=ingredient')->json())->pluck('name')->all()));
 
         $this->api($this->owner, 'POST', 'products', ['name' => 'X', 'price' => 0, 'is_ingredient' => true, 'unit' => 'parsec'])->assertUnprocessable();
     }
@@ -220,8 +221,9 @@ class RecipesTest extends TestCase
     {
         $this->recipes();
         $this->api($this->cajero, 'POST', 'orders', ['type' => 'counter', 'items' => [['product_id' => $this->flour['id'], 'quantity' => 1]]])->assertUnprocessable();
-        $this->api($this->admin, 'PUT', "products/{$this->flour['id']}", ['name' => 'Harina', 'price' => 0, 'is_ingredient' => true, 'unit' => 'kg'])->assertUnprocessable();
-        $this->api($this->admin, 'PUT', "products/{$this->oatMilk['id']}", ['name' => 'Leche de avena', 'price' => 0, 'is_ingredient' => true, 'unit' => 'l'])->assertUnprocessable(); // used by a variation
+        // once used, the unit only changes within its family (kg ↔ g converts; g → ml is blocked)
+        $this->api($this->admin, 'PUT', "products/{$this->flour['id']}", ['name' => 'Harina', 'price' => 0, 'is_ingredient' => true, 'unit' => 'ml'])->assertUnprocessable();
+        $this->api($this->admin, 'PUT', "products/{$this->oatMilk['id']}", ['name' => 'Leche de avena', 'price' => 0, 'is_ingredient' => true, 'unit' => 'kg'])->assertUnprocessable(); // used by a variation
         $free = $this->ingredient('Sal', 'g', 0.001, 100);
         $this->api($this->admin, 'PUT', "products/{$free['id']}", ['name' => 'Sal', 'price' => 0, 'is_ingredient' => true, 'unit' => 'kg'])->assertOk()->assertJsonPath('unit', 'kg');
     }
@@ -232,7 +234,7 @@ class RecipesTest extends TestCase
         $order = $this->order($this->cajero, [['product_id' => $this->dish['id'], 'quantity' => 1]]);
         $id = $order['items'][0]['id'];
         $this->api($this->cajero, 'PUT', "kitchen/items/{$id}/recipe", ['recipe_id' => $var['id']])->assertForbidden();
-        $this->api($this->cocina, 'PUT', "kitchen/items/{$id}/recipe", ['recipe_id' => $var['id']])->assertOk();
+        $this->api($this->cocina, 'PUT', "kitchen/items/{$id}/recipe", ['recipe_id' => $var['id'], 'reason' => 'Sin leche'])->assertOk();
     }
 
     public function test_waiving_a_served_recipe_dish_writes_off_the_ingredients_at_cost(): void
@@ -254,22 +256,22 @@ class RecipesTest extends TestCase
         $id = $order['items'][0]['id'];
         $this->assertSame(600.0, $this->stock($this->milk['id']));
 
-        $this->api($this->cocina, 'PUT', "kitchen/items/{$id}/recipe", ['recipe_id' => $var['id']])->assertOk()->assertJsonPath('recipe_id', $var['id']);
+        $this->api($this->cocina, 'PUT', "kitchen/items/{$id}/recipe", ['recipe_id' => $var['id'], 'reason' => 'Sin leche'])->assertOk()->assertJsonPath('recipe_id', $var['id']);
         $this->assertSame(1000.0, $this->stock($this->milk['id']), 'milk goes back');
         $this->assertSame(600.0, $this->stock($this->oatMilk['id']), 'oat milk is used instead');
         $this->assertSame(800.0, $this->stock($this->flour['id']), 'flour is not counted twice');
         $this->assertSame(['Harina', 'Leche de avena'], collect($this->kitchenItem($id)['consumed'])->pluck('name')->sort()->values()->all());
 
         // same recipe again is a no-op; a recipe of another product is refused
-        $this->api($this->cocina, 'PUT', "kitchen/items/{$id}/recipe", ['recipe_id' => $var['id']])->assertOk();
+        $this->api($this->cocina, 'PUT', "kitchen/items/{$id}/recipe", ['recipe_id' => $var['id'], 'reason' => 'Sin leche'])->assertOk();
         $this->assertSame(600.0, $this->stock($this->oatMilk['id']));
         $other = collect($this->api($this->owner, 'GET', 'products')->json())->first(fn ($p) => $p['send_to_kitchen'] && $p['id'] !== $this->dish['id']);
         $foreign = $this->api($this->admin, 'POST', 'recipes', ['product_id' => $other['id'], 'items' => [['ingredient_id' => $this->milk['id'], 'quantity' => 5]]])->json();
-        $this->api($this->cocina, 'PUT', "kitchen/items/{$id}/recipe", ['recipe_id' => $foreign['id']])->assertUnprocessable();
+        $this->api($this->cocina, 'PUT', "kitchen/items/{$id}/recipe", ['recipe_id' => $foreign['id'], 'reason' => 'x'])->assertUnprocessable();
 
         // once it is ready it cannot change any more
         $this->api($this->cocina, 'PUT', "kitchen/items/{$id}", ['kitchen_status' => 'ready'])->assertOk();
-        $this->api($this->cocina, 'PUT', "kitchen/items/{$id}/recipe", ['recipe_id' => $base['id']])->assertNotFound();
+        $this->api($this->cocina, 'PUT', "kitchen/items/{$id}/recipe", ['recipe_id' => $base['id'], 'reason' => 'x'])->assertNotFound();
     }
 
     public function test_cancelling_before_preparing_gives_the_ingredients_back_and_charges_nobody(): void
@@ -342,7 +344,7 @@ class RecipesTest extends TestCase
 
         // deleting the dish removes its recipes, and then the inputs are free again
         $this->api($this->admin, 'DELETE', "products/{$this->dish['id']}")->assertNoContent();
-        $this->assertCount(0, $this->api($this->admin, 'GET', 'recipes')->json());
+        $this->assertCount(0, $this->api($this->admin, 'GET', "recipes?product_id={$this->dish['id']}")->json());
         $this->api($this->admin, 'DELETE', "products/{$this->milk['id']}")->assertNoContent();
     }
 }

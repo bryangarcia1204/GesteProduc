@@ -20,7 +20,7 @@
               <td>{{ new Date(p.created_at).toLocaleString('es') }}</td>
               <td>{{ p.supplier?.name || '—' }}</td>
               <td>{{ p.reference || '—' }}</td>
-              <td class="small">{{ p.items.map((i) => `${+i.quantity}× ${i.product?.name}`).join(', ') }}</td>
+              <td class="small">{{ p.items.map((i) => `${+i.quantity}× ${i.product?.name} a ${biz.unitCost(i.cost)}`).join(', ') }}</td>
               <td class="num"><strong>{{ biz.money(p.total) }}</strong></td>
             </tr>
           </tbody>
@@ -77,7 +77,7 @@
                 </select>
               </td>
               <td><input v-model.number="it.quantity" type="number" min="0.001" step="0.001" required :placeholder="`Cantidad${unitTag(productOf(it))}`" :title="`Cantidad${unitTag(productOf(it))}`" /></td>
-              <td><input v-model.number="it.cost" type="number" min="0" step="0.01" required :placeholder="costLabel(it)" :title="costLabel(it)" /></td>
+              <td><input v-model.number="it.cost" type="number" min="0" step="0.000001" required :placeholder="costLabel(it)" :title="costLabel(it)" /></td>
               <td class="num">{{ biz.money(it.quantity * it.cost) }}</td>
               <td><button type="button" class="btn sm danger" @click="pForm.items.splice(i, 1)">✕</button></td>
             </tr>

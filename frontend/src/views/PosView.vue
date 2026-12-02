@@ -31,6 +31,7 @@
         <h2 v-else>Nueva venta</h2>
         <span class="spacer" />
         <RouterLink v-if="biz.has('orders')" class="btn sm" :to="{ name: 'orders' }" title="Órdenes guardadas y marchadas por cobrar">{{ order ? '← ' : '' }}Guardadas ({{ savedCount }})</RouterLink>
+        <button v-if="order && isAdmin" class="btn sm ghost" title="Historial de la orden (ediciones, cocina, anulación)" @click="historyOpen = true">🕘 Historial</button>
       </div>
 
       <div v-if="order" class="small muted meta">
@@ -54,6 +55,19 @@
       <div v-if="creditHint" class="small creditbox meta">{{ creditHint }}</div>
       <div v-if="order?.on_credit" class="small creditbox meta">
         Pedido por cobrar al cliente<template v-if="order.customer?.name || selectedCustomer"> {{ order.customer?.name || selectedCustomer.name }}</template><template v-if="order.credit_amount"> · {{ biz.money(order.credit_amount) }}</template>
+      </div>
+
+      <div v-if="draftNotice?.kind === 'restored'" class="small draftbox meta row">
+        <span>Se recuperó un pedido sin guardar<template v-if="draftNotice.savedAt"> ({{ draftWhen(draftNotice.savedAt) }})</template>.<template v-if="draftNotice.skipped"> {{ draftNotice.skipped }} producto(s) ya no están disponibles.</template></span>
+        <span class="spacer" />
+        <button class="btn sm" @click="resetCart">Descartar</button>
+      </div>
+      <div v-else-if="draftNotice?.kind === 'other'" class="small draftbox meta">
+        Hay un pedido sin guardar ({{ draftNotice.draft.items.length }} producto(s)) de {{ draftNotice.label }}. Si empiezas otro aquí, se reemplaza.
+        <div class="row" style="margin-top: .35rem">
+          <button class="btn sm primary" @click="recoverOtherDraft">Recuperar</button>
+          <button class="btn sm" @click="discardOtherDraft">Descartar</button>
+        </div>
       </div>
 
       <div class="lines">
@@ -121,7 +135,7 @@
             <div class="small muted">Marchar envía el pedido y descuenta el inventario.</div>
           </template>
           <div class="row">
-            <button class="btn" :disabled="!cart.length" @click="cart = []">Vaciar</button>
+            <button class="btn" :disabled="!cart.length" @click="resetCart">Vaciar</button>
             <span class="spacer" />
             <button v-if="canPay" class="btn ok lg" :disabled="busy || !cart.length || cashOpen === false" @click="openPay">Cobrar {{ biz.money(total) }}</button>
           </div>
@@ -170,7 +184,7 @@
         <button v-for="(label, m) in payMethods" :key="m" class="btn" :class="{ primary: pay.method === m }" :disabled="!!methodHint(m)" :title="methodHint(m)" @click="pay.method = m">{{ label }}</button>
       </div>
       <p v-for="m in ['fund', 'credit']" :key="m" v-show="payMethods[m] && methodHint(m)" class="small muted" style="margin: .4rem 0 0">{{ payMethods[m] }}: {{ methodHint(m) }}</p>
-      <div v-if="payFundUsed > 0" class="small creditbox" style="margin-top: .8rem">Ya pagado con saldo a favor: <strong>{{ biz.money(payFundUsed) }}</strong> — por cobrar: <strong>{{ biz.money(amountDue) }}</strong></div>
+      <div v-if="payFundUsed > 0" class="small creditbox" style="margin-top: .8rem">Ya pagado (saldo a favor o abonos): <strong>{{ biz.money(payFundUsed) }}</strong> — por cobrar: <strong>{{ biz.money(amountDue) }}</strong></div>
       <div v-if="payCustomer && biz.has('customers')" class="small muted" style="margin-top: .5rem">Saldo a favor de {{ payCustomer.name }}: {{ biz.money(payCustomer.fund || 0) }}</div>
       <p v-if="pay.method === 'fund' && payCustomer && !fundCovers" class="small" style="color: var(--danger)">El saldo a favor ({{ biz.money(payCustomer.fund || 0) }}) no cubre lo que falta por cobrar ({{ biz.money(amountDue) }}).</p>
       <div class="form-grid" style="margin-top: 1rem">
@@ -190,6 +204,27 @@
         <button class="btn ok lg" :disabled="busy || (pay.method === 'cash' && pay.received < amountDue) || (pay.method === 'credit' && !customerId) || (pay.method === 'fund' && (!customerId || !fundCovers))" @click="confirmPay">Confirmar pago</button>
       </template>
     </Modal>
+    <OrderHistory :open="historyOpen" :order-id="order?.id ?? null" @close="historyOpen = false" />
+
+    <!-- Insumos insuficientes al marchar: no se bloquea, pero hay que confirmarlo (queda en el historial) -->
+    <Modal :open="shortageDlg.open" title="Faltan insumos" @close="answerShortage(false)">
+      <p class="small">No hay suficientes insumos en el inventario para lo que vas a marchar. Si continúas, el stock quedará en negativo y quedará registrado en el historial de la orden.</p>
+      <table class="table">
+        <thead><tr><th>Insumo</th><th class="num">Se necesita</th><th class="num">Hay</th><th class="num">Falta</th></tr></thead>
+        <tbody>
+          <tr v-for="s in shortageDlg.items" :key="s.ingredient_id">
+            <td>{{ s.ingredient }}</td>
+            <td class="num">{{ +s.needed }} {{ s.unit }}</td>
+            <td class="num">{{ +s.available }} {{ s.unit }}</td>
+            <td class="num" style="color: var(--danger)">{{ +s.missing }} {{ s.unit }}</td>
+          </tr>
+        </tbody>
+      </table>
+      <template #footer>
+        <button class="btn" @click="answerShortage(false)">Volver</button>
+        <button class="btn danger" @click="answerShortage(true)">Marchar de todos modos</button>
+      </template>
+    </Modal>
   </div>
 </template>
 
@@ -197,11 +232,14 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { useBusiness } from '../stores/business'
-import api, { attempt } from '../api'
+import api, { attempt, errorMessage } from '../api'
 import { useAuth } from '../stores/auth'
 import { toast } from '../composables/toast'
 import { ORDER_TYPES, PAY_METHODS } from '../modules'
 import Modal from '../components/Modal.vue'
+import OrderHistory from '../components/OrderHistory.vue'
+
+const historyOpen = ref(false)
 
 const biz = useBusiness()
 const auth = useAuth()
@@ -282,7 +320,7 @@ const seatedName = computed(() => {
 const hasUnsaved = computed(() => cart.value.length > 0)
 const canPay = computed(() => biz.can('owner', 'admin', 'cajero'))
 const orderTypes = computed(() => ['counter', ...(biz.has('tables') ? ['table'] : []), ...(biz.has('tabs') ? ['tab'] : []), 'delivery'])
-const freeTables = computed(() => tables.value.filter((t) => !t.open_order))
+const freeTables = computed(() => tables.value.filter((t) => !t.open_order && !t.out_of_service))
 const payMethods = computed(() => {
   const m = { ...PAY_METHODS }
   if (!biz.has('customers')) { delete m.credit; delete m.fund }
@@ -317,7 +355,7 @@ watch(customerId, async (v) => {
   }
 })
 
-const confirmLeave = 'Tienes productos sin guardar en el carrito. Si sales se perderán. ¿Salir de todos modos?'
+const confirmLeave = 'Tienes productos sin guardar en el carrito (quedan como borrador solo en este navegador). ¿Salir de todos modos?'
 function onBeforeUnload(e) {
   if (!hasUnsaved.value) return
   e.preventDefault()
@@ -348,16 +386,148 @@ onMounted(async () => {
     customerId.value = order.value.customer_id
     if (order.value.status !== 'open') {
       toast('La orden ya está cerrada', 'info')
+      detachDraft(order.value.id) // its unsaved products become a new sale
       order.value = null
       router.replace({ name: 'pos' })
+      return
     } else if (route.query.pay === '1') {
       // coming from "cobrar" (customer credit): open the payment modal; with the register closed the warning stays
       router.replace({ name: 'pos', query: { order: order.value.id } })
       if (canPay.value && cashOpen.value && Number(order.value.total) > 0) openPay()
     }
   }
+  restoreDraft()
   searchInput.value?.focus()
 })
+
+// ---------------------------------------------------------------------------
+// Borrador del carrito: lo que no se ha guardado sobrevive a una recarga o a cerrar la pestaña
+// (solo en este navegador; uno por negocio y usuario). Se borra al guardar, cobrar, anular o vaciar.
+const draftKey = computed(() => `gp_pos_draft:${biz.slug}:${auth.user?.id ?? 'anon'}`)
+const draftNotice = ref(null) // { kind: 'restored', savedAt, skipped } | { kind: 'other', draft, label }
+let draftReady = false // nothing is written until the stored draft was looked at
+let ownsDraft = false // the stored draft belongs to this screen (restored or written here)
+
+function readDraft() {
+  try { return JSON.parse(localStorage.getItem(draftKey.value) || 'null') } catch { return null }
+}
+function writeDraft(d) {
+  try { localStorage.setItem(draftKey.value, JSON.stringify(d)) } catch { /* storage full or disabled: the leave warning still protects the cart */ }
+}
+function clearDraft() {
+  try { localStorage.removeItem(draftKey.value) } catch { /* ignore */ }
+}
+
+function saveDraft() {
+  if (!draftReady) return
+  if (!cart.value.length) {
+    if (ownsDraft) { clearDraft(); ownsDraft = false }
+    if (draftNotice.value?.kind === 'restored') draftNotice.value = null
+    return
+  }
+  ownsDraft = true
+  if (draftNotice.value?.kind === 'other') draftNotice.value = null // replaced by this one
+  const o = order.value
+  writeDraft({
+    v: 1, savedAt: Date.now(), orderId: o?.id ?? null, orderCode: o?.code ?? null,
+    type: o ? o.type : type.value, tableId: o ? null : tableId.value, tabName: o ? '' : tabName.value,
+    customerId: o ? null : customerId.value,
+    items: cart.value.map((i) => ({ product_id: i.product.id, quantity: i.quantity, notes: i.notes || '' })),
+  })
+}
+watch([cart, type, tableId, tabName, customerId], saveDraft, { deep: true })
+
+/** Empties the cart and forgets its draft (saved, charged, cancelled or discarded). */
+function resetCart() {
+  cart.value = []
+  if (ownsDraft) { clearDraft(); ownsDraft = false }
+  if (draftNotice.value?.kind === 'restored') draftNotice.value = null
+}
+
+// the draft was for an order that is already closed: keep its products as a new sale
+function detachDraft(orderId) {
+  const d = readDraft()
+  if (d?.orderId === orderId) writeDraft({ ...d, orderId: null, orderCode: null, type: 'counter', tableId: null, tabName: '', customerId: null })
+}
+
+function draftMatches(d) {
+  if (order.value) return d.orderId === order.value.id
+  if (d.orderId) return false
+  // opened for a given table / type: only a draft of that same place
+  if (route.query.type || route.query.table_id) return d.type === type.value && (d.type !== 'table' || d.tableId === tableId.value)
+  return true
+}
+
+function draftLabel(d) {
+  if (d.orderId) return `la orden #${d.orderCode || d.orderId}`
+  if (d.type === 'table') return `una mesa nueva${d.tableId ? ` (${tables.value.find((t) => t.id === d.tableId)?.name || 'mesa'})` : ''}`
+  if (d.type === 'tab') return `una cuenta nueva${d.tabName ? ` (${d.tabName})` : ''}`
+  return 'una venta nueva'
+}
+
+function restoreDraft() {
+  const d = readDraft()
+  draftReady = true
+  if (!d?.items?.length) return
+  if (!draftMatches(d)) {
+    draftNotice.value = { kind: 'other', draft: d, label: draftLabel(d) }
+    return
+  }
+  const byId = Object.fromEntries(products.value.map((p) => [p.id, p]))
+  const items = d.items.filter((i) => byId[i.product_id] && Number(i.quantity) > 0)
+    .map((i) => ({ product: byId[i.product_id], quantity: Number(i.quantity), notes: i.notes || '' }))
+  if (!order.value) {
+    if (orderTypes.value.includes(d.type)) type.value = d.type
+    // only a table that is still free (another order may have taken it meanwhile)
+    if (d.type === 'table' && d.tableId && !route.query.table_id && freeTables.value.some((t) => t.id === d.tableId)) tableId.value = d.tableId
+    if (d.type === 'tab') tabName.value = d.tabName || ''
+    if (d.customerId && customers.value.some((c) => c.id === d.customerId)) customerId.value = d.customerId
+  }
+  ownsDraft = true
+  if (!items.length) { clearDraft(); ownsDraft = false; return }
+  cart.value = items
+  draftNotice.value = { kind: 'restored', savedAt: d.savedAt, skipped: d.items.length - items.length }
+}
+
+function recoverOtherDraft() {
+  const d = draftNotice.value?.draft
+  if (!d) return
+  router.push(d.orderId ? { name: 'pos', query: { order: d.orderId } } : { name: 'pos' })
+}
+function discardOtherDraft() {
+  clearDraft()
+  draftNotice.value = null
+}
+const draftWhen = (t) => new Date(t).toLocaleString('es', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false })
+
+// ---------------------------------------------------------------------------
+// Marchar sin insumos suficientes: el servidor responde 422 "insufficient_ingredients" con la lista;
+// se pide confirmación y se repite la petición con confirm_shortage (queda en el historial de la orden).
+const shortageDlg = reactive({ open: false, items: [], resolve: null })
+function askShortage(items) {
+  return new Promise((resolve) => Object.assign(shortageDlg, { open: true, items, resolve }))
+}
+function answerShortage(ok) {
+  const resolve = shortageDlg.resolve
+  Object.assign(shortageDlg, { open: false, resolve: null })
+  resolve?.(ok)
+}
+/** Like attempt(), for requests that may marchar: request(extra) must merge extra into its body. */
+async function attemptMarcha(request, okMessage) {
+  try {
+    const r = await request({})
+    if (okMessage) toast(okMessage, 'ok')
+    return r
+  } catch (e) {
+    const d = e?.response?.data
+    if (e?.response?.status !== 422 || d?.code !== 'insufficient_ingredients') {
+      toast(errorMessage(e), 'error')
+      return
+    }
+    if (!(await askShortage(d.shortages || []))) return
+    return attempt(() => request({ confirm_shortage: true }), okMessage)
+  }
+}
 
 function add(p) {
   if (p.track_stock && p.stock <= 0) return
@@ -415,10 +585,10 @@ async function saveOrder(fire = false) {
   if (type.value === 'table' && !tableId.value) return toast('Selecciona una mesa', 'error')
   if (type.value === 'tab' && !tabName.value.trim()) return toast('Escribe el nombre de la cuenta', 'error')
   busy.value = true
-  const r = await attempt(() => biz.post('orders', { ...newOrderPayload(), ...(fire ? { fire: true } : {}) }), fire ? 'Orden marchada' : 'Orden guardada')
+  const r = await attemptMarcha((x) => biz.post('orders', { ...newOrderPayload(), ...(fire ? { fire: true } : {}), ...x }), fire ? 'Orden marchada' : 'Orden guardada')
   busy.value = false
   if (r) {
-    cart.value = []
+    resetCart()
     if (fire) refreshProducts()
     loadSaved()
     router.push(biz.has('orders') ? { name: 'orders' } : { name: 'pos', query: { order: r.id } })
@@ -427,11 +597,11 @@ async function saveOrder(fire = false) {
 
 async function sendItems(fire = false) {
   busy.value = true
-  const r = await attempt(() => biz.post(`orders/${order.value.id}/items`, { items: itemsPayload(), ...(fire ? { fire: true } : {}) }), fire ? 'Productos marchados' : 'Productos guardados')
+  const r = await attemptMarcha((x) => biz.post(`orders/${order.value.id}/items`, { items: itemsPayload(), ...(fire ? { fire: true } : {}), ...x }), fire ? 'Productos marchados' : 'Productos guardados')
   busy.value = false
   if (r) {
     order.value = r
-    cart.value = []
+    resetCart()
     if (fire) refreshProducts()
     loadSaved()
   } else await resyncOrder()
@@ -446,7 +616,7 @@ async function resyncOrder() {
 
 async function fireOrder() {
   busy.value = true
-  const r = await attempt(() => biz.post(`orders/${order.value.id}/fire`), 'Pedido marchado')
+  const r = await attemptMarcha((x) => biz.post(`orders/${order.value.id}/fire`, x), 'Pedido marchado')
   busy.value = false
   if (r) {
     order.value = r
@@ -480,7 +650,7 @@ async function confirmCancel() {
   busy.value = false
   if (!r) return
   cancel.open = false
-  cart.value = []
+  resetCart()
   const sm = r.summary || {}
   const parts = ['Orden anulada']
   if (sm.released) parts.push(`${sm.released} devuelto${sm.released > 1 ? 's' : ''} al inventario`)
@@ -491,7 +661,7 @@ async function confirmCancel() {
     toast(parts.join(' · '), 'ok', 6000)
   } else toast(parts.join(' · '), 'ok', parts.length > 1 ? 5000 : undefined)
   if (biz.has('orders')) router.push({ name: 'orders' })
-  else { order.value = null; cart.value = []; router.replace({ name: 'pos' }) }
+  else { order.value = null; resetCart(); router.replace({ name: 'pos' }) }
 }
 
 function openPay() {
@@ -517,19 +687,19 @@ async function confirmPay() {
       const o = await attempt(() => biz.post(`orders/${order.value.id}/items`, { items: itemsPayload() }))
       if (!o) { busy.value = false; return }
       order.value = o
-      cart.value = []
+      resetCart()
     }
-    r = await attempt(() => biz.post(`orders/${order.value.id}/pay`, payData))
+    r = await attemptMarcha((x) => biz.post(`orders/${order.value.id}/pay`, { ...payData, ...x }))
   } else {
     if (type.value === 'table' && !tableId.value) { busy.value = false; return toast('Selecciona una mesa', 'error') }
-    r = await attempt(() => biz.post('orders', { ...newOrderPayload(), pay: payData }))
+    r = await attemptMarcha((x) => biz.post('orders', { ...newOrderPayload(), pay: payData, ...x }))
   }
   busy.value = false
   if (!r) { if (order.value) await resyncOrder(); return }
   payOpen.value = false
   const change = pay.method === 'cash' ? pay.received - dueAtPay : 0
   toast(`Venta #${r.code} cobrada${change > 0 ? ` · Cambio ${biz.money(change)}` : ''}`, 'ok', 5000)
-  cart.value = []
+  resetCart()
   const hadOrder = !!order.value
   order.value = null // closed: stop the customer watcher from editing a paid order
   customerId.value = null
@@ -570,6 +740,7 @@ async function confirmPay() {
 .actions { gap: .5rem; }
 .warnbox { background: #fffbeb; border: 1px solid #fde68a; padding: .5rem; border-radius: 8px; margin-bottom: .5rem; }
 .creditbox { background: #eff6ff; border: 1px solid #bfdbfe; padding: .4rem .5rem; border-radius: 8px; }
+.draftbox { background: #fefce8; border: 1px solid #fde047; padding: .4rem .5rem; border-radius: 8px; gap: .4rem; }
 .warnbox.soft { background: #eff6ff; border-color: #bfdbfe; }
 .paytotal { font-size: 2.2rem; font-weight: 800; text-align: center; margin-bottom: 1rem; }
 .methods { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: .4rem; }

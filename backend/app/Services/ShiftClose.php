@@ -4,10 +4,10 @@ namespace App\Services;
 
 use App\Models\Business;
 use App\Models\Tenant\CashSession;
+use App\Models\Tenant\Category;
 use App\Models\Tenant\Order;
 use App\Models\Tenant\Product;
 use App\Models\Tenant\ShiftFinding;
-use App\Models\Tenant\StaffDebt;
 use App\Models\Tenant\StockMovement;
 use App\Models\User;
 use Illuminate\Validation\ValidationException;
@@ -39,9 +39,14 @@ class ShiftClose
                 'fired_total' => round((float) $o->items->filter(fn ($i) => $i->fired_at)->sum('total'), 2),
             ])->values();
 
+        // big catalogs: the count screen groups by category and finds products by barcode
+        $products = Product::where('active', true)->where('track_stock', true)->orderBy('is_ingredient')->orderBy('name')
+            ->get(['id', 'name', 'unit', 'is_ingredient', 'category_id', 'barcode']);
+
         return [
-            'products' => Product::where('active', true)->where('track_stock', true)->orderBy('is_ingredient')->orderBy('name')
-                ->get(['id', 'name', 'unit', 'is_ingredient']),
+            'products' => $products,
+            'categories' => Category::whereIn('id', $products->pluck('category_id')->filter()->unique())->orderBy('position')->orderBy('name')
+                ->get(['id', 'name']),
             'orders' => $orders,
             'default_return_days' => self::DEFAULT_RETURN_DAYS,
         ];

@@ -4,7 +4,10 @@ namespace App\Http\Controllers\Tenant;
 
 use App\Models\Tenant\Product;
 use App\Models\Tenant\Recipe;
+use App\Services\RecipeCosting;
+use App\Services\Units;
 use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -14,6 +17,8 @@ use Illuminate\Validation\ValidationException;
  */
 class RecipeController extends TenantController
 {
+    public function __construct(private RecipeCosting $costing) {}
+
     public function index(Request $request)
     {
         $q = Recipe::with('items.ingredient')->orderByDesc('is_default')->orderBy('id');
@@ -41,6 +46,7 @@ class RecipeController extends TenantController
             if ($isDefault) {
                 $this->makeDefault($recipe);
             }
+            $this->costing->syncProduct($product->id);
 
             return $recipe;
         });
@@ -61,6 +67,7 @@ class RecipeController extends TenantController
             if (! empty($data['is_default'])) {
                 $this->makeDefault($recipe);
             }
+            $this->costing->syncProduct($recipe->product_id);
         });
 
         return $this->present($recipe->fresh()->load('items.ingredient'));
@@ -77,6 +84,7 @@ class RecipeController extends TenantController
             if ($wasDefault) {
                 Recipe::where('product_id', $productId)->orderBy('id')->first()?->forceFill(['is_default' => true])->save();
             }
+            $this->costing->syncProduct($productId);
         });
 
         return response()->noContent();
@@ -97,6 +105,7 @@ class RecipeController extends TenantController
             'items' => "$req|array|min:1|max:60",
             'items.*.ingredient_id' => ['required', 'integer', $this->exists('products')],
             'items.*.quantity' => 'required|numeric|gt:0|max:1000000',
+            'items.*.unit' => ['nullable', Rule::in(array_keys(Units::TABLE))],
         ]);
 
         // only inputs (is_ingredient) can be used in a recipe, never the product itself
@@ -105,9 +114,27 @@ class RecipeController extends TenantController
             if ($ids->count() !== count($data['items'])) {
                 throw ValidationException::withMessages(['items' => 'Un insumo está repetido en la receta.']);
             }
-            $valid = Product::whereIn('id', $ids)->where('is_ingredient', true)->count();
-            if ($valid !== $ids->count()) {
+            $ingredients = Product::whereIn('id', $ids)->where('is_ingredient', true)->get(['id', 'name', 'unit'])->keyBy('id');
+            if ($ingredients->count() !== $ids->count()) {
                 throw ValidationException::withMessages(['items' => 'Solo se pueden usar productos marcados como insumo.']);
+            }
+            // a line may use another unit of the same family (g for an ingredient counted in kg)
+            foreach ($data['items'] as $i => $row) {
+                $ingredient = $ingredients[$row['ingredient_id']];
+                $ingredientUnit = $ingredient->unit ?: 'u';
+                $unit = $row['unit'] ?? null;
+                if (! $unit) {
+                    $unit = $data['items'][$i]['unit'] = $ingredientUnit;
+                } elseif (! Units::compatible($unit, $ingredientUnit)) {
+                    throw ValidationException::withMessages(["items.$i.unit" => "«{$ingredient->name}» se mide en {$ingredientUnit}: la receta no puede usar {$unit}."]);
+                }
+                // the inventory keeps 3 decimals: 0.4 g of an input counted in kg would consume nothing
+                $base = Units::convert((float) $row['quantity'], $unit, $ingredientUnit);
+                if (! Units::fitsPrecision((float) $row['quantity']) || ! Units::fitsPrecision($base)) {
+                    throw ValidationException::withMessages(["items.$i.quantity" => "«{$ingredient->name}»: {$row['quantity']} {$unit} son "
+                        .rtrim(rtrim(number_format($base, 6, ',', ''), '0'), ',')." {$ingredientUnit} y el inventario guarda 3 decimales. "
+                        .'Usa una cantidad mayor o cuenta el insumo en una unidad más pequeña.']);
+                }
             }
         }
 
@@ -118,7 +145,7 @@ class RecipeController extends TenantController
     {
         $recipe->items()->delete();
         foreach ($items as $row) {
-            $recipe->items()->create(['ingredient_id' => $row['ingredient_id'], 'quantity' => $row['quantity']]);
+            $recipe->items()->create(['ingredient_id' => $row['ingredient_id'], 'quantity' => $row['quantity'], 'unit' => $row['unit']]);
         }
     }
 
@@ -131,17 +158,24 @@ class RecipeController extends TenantController
 
     private function present(Recipe $r): array
     {
-        $items = $r->items->map(fn ($i) => [
-            'id' => $i->id, 'ingredient_id' => $i->ingredient_id, 'name' => $i->ingredient?->name ?? '—',
-            'unit' => $i->ingredient?->unit ?? 'u', 'quantity' => $i->quantity,
-            'ingredient_cost' => (float) ($i->ingredient?->cost ?? 0), 'stock' => (float) ($i->ingredient?->stock ?? 0),
-        ])->values();
+        $items = $r->items->map(function ($i) {
+            $ingredientUnit = $i->ingredient?->unit ?? 'u';
+
+            return [
+                'id' => $i->id, 'ingredient_id' => $i->ingredient_id, 'name' => $i->ingredient?->name ?? '—',
+                // the line's own unit and quantity; base_quantity is the same amount in the ingredient's unit
+                'unit' => $i->unit ?: $ingredientUnit, 'quantity' => $i->quantity,
+                'ingredient_unit' => $ingredientUnit, 'base_quantity' => round($i->quantityIn($ingredientUnit), 6),
+                'ingredient_cost' => (float) ($i->ingredient?->cost ?? 0), 'stock' => (float) ($i->ingredient?->stock ?? 0),
+                'line_cost' => round($this->costing->lineCost($i), 6),
+            ];
+        })->values();
 
         return [
             'id' => $r->id, 'product_id' => $r->product_id, 'name' => $r->name, 'is_default' => $r->is_default,
             'prep_minutes' => $r->prep_minutes, 'notes' => $r->notes, 'items' => $items,
             // what one unit costs to make
-            'cost' => round($items->sum(fn ($i) => $i['quantity'] * $i['ingredient_cost']), 2),
+            'cost' => $this->costing->cost($r),
         ];
     }
 }

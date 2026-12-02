@@ -25,6 +25,7 @@
               <span class="small rname">{{ t.reservation.customer_name }} · {{ hhmm(t.reservation.reserved_at) }}</span>
             </template>
             <span v-else-if="t.status === 'reserved'" class="small">Reservada</span>
+            <span v-else-if="t.status === 'out_of_service'" class="small">🚫 Fuera de servicio</span>
             <template v-else>
               <span class="small">Libre</span>
               <span v-if="t.reservation" class="small rhint">Reserva {{ hhmm(t.reservation.reserved_at) }}</span>
@@ -92,6 +93,7 @@ function since(d) {
 
 function openTable(t) {
   if (t.open_order) return router.push({ name: 'pos', query: { order: t.open_order.id } })
+  if (t.out_of_service) return alert(`${t.name} está fuera de servicio. Un administrador la puede devolver al servicio en Configuración → Mesas.`)
   const base = { type: 'table', table_id: t.id }
   if (t.reserved_now && t.reservation) {
     const r = t.reservation
@@ -123,6 +125,7 @@ onBeforeUnmount(() => clearInterval(timer))
 .table-btn { display: flex; flex-direction: column; gap: .2rem; align-items: flex-start; padding: .8rem; border-radius: 12px; border: 2px solid #bbf7d0; background: #f0fdf4; cursor: pointer; font: inherit; text-align: left; min-height: 96px; }
 .table-btn.busy { border-color: color-mix(in srgb, var(--accent) 60%, white); background: color-mix(in srgb, var(--accent) 10%, white); }
 .table-btn.reserved { border-color: #fde68a; background: #fffbeb; }
+.table-btn.out_of_service { border-color: #cbd5e1; background: #f1f5f9; color: #64748b; cursor: not-allowed; }
 .rname { font-weight: 600; overflow-wrap: anywhere; }
 .rhint { color: #b45309; }
 .badges { display: flex; flex-wrap: wrap; gap: .3rem; }

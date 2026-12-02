@@ -15,6 +15,7 @@ class Product extends TenantModel
         return [
             'price' => 'float', 'cost' => 'float', 'stock' => 'float', 'min_stock' => 'float',
             'track_stock' => 'boolean', 'send_to_kitchen' => 'boolean', 'active' => 'boolean', 'is_ingredient' => 'boolean',
+            'cost_from_recipe' => 'boolean',
         ];
     }
 

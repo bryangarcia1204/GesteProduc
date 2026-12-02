@@ -2,11 +2,18 @@
 
 namespace App\Models\Tenant;
 
-use Illuminate\Database\Eloquent\Relations\BelongsTo;
-use Illuminate\Database\Eloquent\Relations\HasMany;
-
 class CashMovement extends TenantModel
 {
+    /** Every movement records who registered it (the user of the request, unless the caller set one). */
+    protected static function booted(): void
+    {
+        parent::booted();
+
+        static::creating(function (CashMovement $movement) {
+            $movement->user_id ??= auth()->id();
+        });
+    }
+
     protected function casts(): array
     {
         return ['amount' => 'float'];

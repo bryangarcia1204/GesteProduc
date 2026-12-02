@@ -27,20 +27,25 @@
           <form class="grid" @submit.prevent="move">
             <div class="tabs">
               <button type="button" class="tab" :class="{ active: mv.type === 'in' }" @click="mv.type = 'in'">Entrada</button>
-              <button type="button" class="tab" :class="{ active: mv.type === 'out' }" @click="mv.type = 'out'">Salida / gasto</button>
+              <button type="button" class="tab" :class="{ active: mv.type === 'out' }" :disabled="outBlocked" @click="mv.type = 'out'">Salida / gasto</button>
             </div>
+            <div v-if="outBlocked" class="muted small">Solo el dueño o un administrador puede registrar salidas de efectivo en este negocio.</div>
             <div class="form-grid">
               <label class="field">Monto<input v-model.number="mv.amount" type="number" min="0.01" step="0.01" required /></label>
-              <label class="field">Motivo<input v-model="mv.reason" required placeholder="Ej. compra de hielo" /></label>
+              <label class="field">{{ reasonRequired ? 'Motivo (obligatorio)' : 'Motivo' }}<input v-model="mv.reason" :required="reasonRequired" :minlength="mv.type === 'out' && !isAdmin ? 3 : null" maxlength="190" placeholder="Ej. compra de hielo" /></label>
             </div>
-            <button class="btn">Registrar</button>
+            <div v-if="mv.type === 'out' && !isAdmin" class="muted small">La salida queda registrada a tu nombre y aparece en el cierre del turno.</div>
+            <button class="btn" :disabled="mv.type === 'out' && outBlocked">Registrar</button>
           </form>
-          <div v-if="s.movements.length" class="table-wrap" style="margin-top: 1rem"><table class="table small"><tbody>
-            <tr v-for="m in s.movements" :key="m.id">
-              <td>{{ fmt(m.created_at) }}</td><td>{{ m.reason }}</td>
-              <td class="num" :style="{ color: m.type === 'in' ? 'var(--ok)' : 'var(--danger)' }">{{ m.type === 'in' ? '+' : '−' }}{{ biz.money(m.amount) }}</td>
-            </tr>
-          </tbody></table></div>
+          <div v-if="s.movements.length" class="table-wrap" style="margin-top: 1rem"><table class="table small">
+            <thead><tr><th>Hora</th><th>Motivo</th><th>Quién</th><th class="num">Monto</th></tr></thead>
+            <tbody>
+              <tr v-for="m in s.movements" :key="m.id">
+                <td>{{ fmt(m.created_at) }}</td><td>{{ m.reason || '—' }}</td><td>{{ m.user_name || '—' }}</td>
+                <td class="num" :style="{ color: m.type === 'in' ? 'var(--ok)' : 'var(--danger)' }">{{ m.type === 'in' ? '+' : '−' }}{{ biz.money(m.amount) }}</td>
+              </tr>
+            </tbody>
+          </table></div>
         </div>
         <div class="card">
           <h2>Cerrar turno</h2>
@@ -65,18 +70,26 @@
       </div>
     </template>
 
-    <div class="card" style="margin-top: 1rem">
+    <div v-if="isAdmin" class="card" style="margin-top: 1rem">
       <h2>Historial de cierres</h2>
       <div class="table-wrap">
         <table class="table">
-          <thead><tr><th>Apertura</th><th>Cierre</th><th class="num">Ventas</th><th class="num">Esperado</th><th class="num">Contado</th><th class="num">Diferencia</th></tr></thead>
+          <thead><tr><th>Cierre</th><th>Abrió / cerró</th><th class="num">Ventas</th><th class="num">Esperado</th><th class="num">Contado</th><th class="num">Diferencia</th><th class="num">Faltantes</th><th class="num">Deudas</th><th></th></tr></thead>
           <tbody>
             <tr v-for="h in history" :key="h.id">
-              <td>{{ fmt(h.opened_at) }}</td><td>{{ fmt(h.closed_at) }}</td>
+              <td>{{ fmt(h.closed_at) }}<div class="muted small">desde {{ fmt(h.opened_at) }}</div></td>
+              <td>{{ h.opened_by_name }}<div v-if="h.closed_by_name !== h.opened_by_name" class="muted small">cerró {{ h.closed_by_name }}</div></td>
               <td class="num">{{ biz.money(h.sales_total) }}</td>
               <td class="num">{{ biz.money(h.expected_cash) }}</td>
               <td class="num">{{ biz.money(h.closing_amount) }}</td>
               <td class="num"><span class="badge" :class="h.difference === 0 ? 'ok' : h.difference > 0 ? 'info' : 'danger'">{{ biz.money(h.difference) }}</span></td>
+              <td class="num">
+                <span v-if="h.skip_count" class="badge warn">sin conteo</span>
+                <span v-else-if="h.stock_shortages" class="badge danger">{{ h.stock_shortages }}</span>
+                <span v-else-if="h.has_report" class="muted">0</span><span v-else class="muted">—</span>
+              </td>
+              <td class="num"><template v-if="h.debts_count">{{ h.debts_count }} · {{ biz.money(h.debts_total) }}</template><span v-else class="muted">—</span></td>
+              <td class="num"><button class="btn sm" @click="openDetail(h)">Ver</button></td>
             </tr>
           </tbody>
         </table>
@@ -138,25 +151,46 @@
             </label>
           </div>
           <div class="row" style="gap: .8rem; flex-wrap: wrap; margin-bottom: .5rem">
-            <input v-model="filter" type="search" placeholder="Buscar producto…" style="max-width: 260px" :disabled="skipCount" />
+            <form class="row scan" style="gap: .4rem" @submit.prevent="scan">
+              <input ref="scanInput" v-model.trim="scanCode" placeholder="Código de barras o nombre exacto" :disabled="skipCount" style="max-width: 240px" autocomplete="off" />
+              <button class="btn sm" :disabled="skipCount || !scanCode">Leer</button>
+            </form>
+            <label class="row small" style="gap: .3rem"><input v-model="scanAdds" type="checkbox" :disabled="skipCount" /> Cada lectura suma 1</label>
             <span class="spacer" />
             <span v-if="!skipCount" class="small" :class="uncounted ? 'muted' : ''">
               <strong>{{ countedN }}</strong> de {{ sheet.products.length }} contados<template v-if="uncounted"> · {{ uncounted }} sin contar</template><template v-else> ✔</template>
             </span>
             <span v-else class="badge warn">Conteo omitido</span>
           </div>
+          <div v-if="scanMsg" class="small" :class="scanMsg.ok ? 'muted' : 'scan-bad'" style="margin-bottom: .4rem">{{ scanMsg.text }}</div>
+          <div v-if="groups.length > 1" class="chips" :class="{ dim: skipCount }">
+            <button type="button" class="chip" :class="{ active: catFilter === 'all' }" @click="catFilter = 'all'">Todas <span class="muted">{{ countedN }}/{{ sheet.products.length }}</span></button>
+            <button v-for="g in groups" :key="g.key" type="button" class="chip" :class="{ active: catFilter === g.key, done: g.done === g.total }" @click="catFilter = g.key">
+              {{ g.name }} <span class="muted">{{ g.done }}/{{ g.total }}</span>
+            </button>
+          </div>
+          <div class="row" style="gap: .8rem; flex-wrap: wrap; margin-bottom: .5rem">
+            <input v-model="filter" type="search" placeholder="Buscar producto…" style="max-width: 260px" :disabled="skipCount" />
+            <label class="row small" style="gap: .3rem"><input v-model="onlyMissing" type="checkbox" :disabled="skipCount" /> Solo sin contar</label>
+            <span class="spacer" />
+            <span v-if="draftSavedAt && !skipCount" class="muted small">Progreso guardado en este navegador</span>
+            <button v-if="countedN && !skipCount" type="button" class="btn sm ghost" @click="resetCount">Borrar conteo</button>
+          </div>
           <div class="table-wrap" :class="{ dim: skipCount }" style="max-height: 340px; overflow: auto">
             <table class="table small">
               <thead><tr><th>Producto</th><th>Unidad</th><th class="num" style="width: 140px">Contado</th></tr></thead>
               <tbody>
-                <tr v-for="p in visibleProducts" :key="p.id">
-                  <td>{{ p.name }} <span v-if="p.is_ingredient" class="badge">insumo</span></td>
-                  <td>{{ p.unit || '—' }}</td>
-                  <td class="num"><input v-model.number="counts[p.id]" type="number" min="0" step="any" :disabled="skipCount" style="width: 110px; text-align: right" :class="{ missing: !skipCount && !isNum(counts[p.id]) }" /></td>
-                </tr>
+                <template v-for="g in visibleGroups" :key="g.key">
+                  <tr v-if="visibleGroups.length > 1 || groups.length > 1" class="group-row"><td colspan="3"><strong>{{ g.name }}</strong> <span class="muted small">{{ g.done }}/{{ g.total }} contados</span></td></tr>
+                  <tr v-for="p in g.items" :key="p.id" :class="{ flash: flashId === p.id }">
+                    <td>{{ p.name }} <span v-if="p.is_ingredient" class="badge">insumo</span><div v-if="p.barcode" class="muted small">{{ p.barcode }}</div></td>
+                    <td>{{ p.unit || '—' }}</td>
+                    <td class="num"><input :id="`count-${p.id}`" v-model.number="counts[p.id]" type="number" min="0" step="any" :disabled="skipCount" style="width: 110px; text-align: right" :class="{ missing: !skipCount && !isNum(counts[p.id]) }" /></td>
+                  </tr>
+                </template>
               </tbody>
             </table>
-            <div v-if="!visibleProducts.length" class="empty small">{{ sheet.products.length ? 'Sin coincidencias' : 'No hay productos con control de inventario' }}</div>
+            <div v-if="!visibleProducts.length" class="empty small">{{ sheet.products.length ? (onlyMissing && !uncounted ? 'Todo contado ✔' : 'Sin coincidencias') : 'No hay productos con control de inventario' }}</div>
           </div>
         </section>
 
@@ -180,6 +214,18 @@
           {{ cashDiff === 0 ? '✔ Cuadra' : cashDiff > 0 ? '(sobrante)' : '(faltante, registrado como deuda)' }}
         </div>
 
+        <div v-if="cashDiff < 0 && result.outflows?.length" class="small">
+          <strong>Salidas de efectivo del turno</strong>
+          <div class="table-wrap" style="margin-top: .4rem">
+            <table class="table small">
+              <thead><tr><th>Hora</th><th>Motivo</th><th>Quién</th><th class="num">Monto</th></tr></thead>
+              <tbody>
+                <tr v-for="m in result.outflows" :key="m.id"><td>{{ fmt(m.created_at) }}</td><td>{{ m.reason || '—' }}</td><td>{{ m.user_name || '—' }}</td><td class="num">{{ biz.money(m.amount) }}</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
         <div v-if="orderSummary.length" class="small">
           <strong>Órdenes abiertas:</strong>
           <ul style="margin: .3rem 0 0 1.2rem; padding: 0"><li v-for="x in orderSummary" :key="x">{{ x }}</li></ul>
@@ -191,22 +237,7 @@
 
         <div v-if="result.reconciliation?.length">
           <strong>Conciliación de inventario</strong>
-          <div class="table-wrap" style="max-height: 320px; overflow: auto; margin-top: .4rem">
-            <table class="table small">
-              <thead><tr><th>Producto</th><th class="num">Apertura</th><th class="num">Ventas / consumo</th><th class="num">Otros mov.</th><th class="num">Esperado</th><th class="num">Contado</th><th class="num">Diferencia</th></tr></thead>
-              <tbody>
-                <tr v-for="r in result.reconciliation" :key="r.product_id">
-                  <td>{{ r.name }} <span class="muted small">{{ r.unit }}</span></td>
-                  <td class="num">{{ n(r.opening) }}</td>
-                  <td class="num">{{ n(sold(r)) }}</td>
-                  <td class="num">{{ n(others(r)) }}</td>
-                  <td class="num">{{ n(r.expected) }}</td>
-                  <td class="num">{{ r.counted == null ? '—' : n(r.counted) }}</td>
-                  <td class="num"><span v-if="r.counted != null" class="badge" :class="r.difference === 0 ? 'ok' : r.difference > 0 ? 'info' : 'danger'">{{ r.difference > 0 ? '+' : '' }}{{ n(r.difference) }}</span><span v-else>—</span></td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
+          <div style="margin-top: .4rem"><CloseReconciliation :rows="result.reconciliation" /></div>
           <div v-if="shortages" class="diff bad small" style="margin-top: .5rem">
             Los faltantes se registraron como deuda con plazo para devolver el producto{{ dueText ? ` (hasta el ${dueText})` : '' }} o pagarlo.
           </div>
@@ -227,16 +258,118 @@
       </div>
       <template #footer><button class="btn primary" @click="result = null">Cerrar</button></template>
     </Modal>
+
+    <!-- Detalle de un cierre anterior -->
+    <Modal :open="!!detail" :title="detail ? `Cierre #${detail.close.id} · ${fmt(detail.close.closed_at)}` : ''" width="960px" @close="detail = null">
+      <div v-if="detail" class="grid" style="gap: 1rem">
+        <div class="small">
+          Abrió <strong>{{ detail.close.opened_by_name }}</strong> el {{ fmt(detail.close.opened_at) }} ·
+          cerró <strong>{{ detail.close.closed_by_name }}</strong> el {{ fmt(detail.close.closed_at) }} ·
+          responsable <strong>{{ detail.report.responsible_name || detail.close.responsible_name }}</strong>
+          <div v-if="detail.close.notes" class="muted">Notas: {{ detail.close.notes }}</div>
+        </div>
+        <div v-if="detail.report.legacy" class="diff info small">Este cierre es anterior al registro de la conciliación: solo se muestran el efectivo, los movimientos y las deudas.</div>
+
+        <div class="grid grid-tiles">
+          <StatTile label="Fondo inicial" :value="biz.money(detail.report.cash.opening)" />
+          <StatTile label="Ventas" :value="biz.money(detail.report.cash.sales_total)" :hint="Object.entries(detail.report.cash.sales_by_method || {}).map(([m, v]) => `${PAY_METHODS[m] || m}: ${biz.money(v.total)}`).join(' · ') || 'Sin ventas'" />
+          <StatTile label="Entradas / salidas" :value="`${biz.money(detail.report.cash.cash_in)} / ${biz.money(detail.report.cash.cash_out)}`" />
+          <StatTile label="Esperado / contado" :value="`${biz.money(detail.report.cash.expected)} / ${biz.money(detail.report.cash.counted)}`" />
+        </div>
+        <div class="diff" :class="detail.report.cash.difference === 0 ? 'ok' : detail.report.cash.difference > 0 ? 'info' : 'bad'">
+          Efectivo: diferencia <strong>{{ detail.report.cash.difference > 0 ? '+' : '' }}{{ biz.money(detail.report.cash.difference) }}</strong>
+          {{ detail.report.cash.difference === 0 ? '✔ Cuadra' : detail.report.cash.difference > 0 ? '(sobrante)' : '(faltante)' }}
+        </div>
+
+        <div v-if="detail.report.movements?.length">
+          <strong>Entradas y salidas de efectivo</strong>
+          <div class="table-wrap" style="margin-top: .4rem">
+            <table class="table small">
+              <thead><tr><th>Hora</th><th>Motivo</th><th>Quién</th><th class="num">Monto</th></tr></thead>
+              <tbody>
+                <tr v-for="m in detail.report.movements" :key="m.id">
+                  <td>{{ fmt(m.created_at) }}</td><td>{{ m.reason || '—' }}</td><td>{{ m.user_name || '—' }}</td>
+                  <td class="num" :style="{ color: m.type === 'in' ? 'var(--ok)' : 'var(--danger)' }">{{ m.type === 'in' ? '+' : '−' }}{{ biz.money(m.amount) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div v-if="detailOrders.length" class="small">
+          <strong>Órdenes abiertas al cerrar:</strong>
+          <ul style="margin: .3rem 0 0 1.2rem; padding: 0"><li v-for="x in detailOrders" :key="x">{{ x }}</li></ul>
+        </div>
+
+        <div v-if="detail.orders?.length">
+          <strong>Órdenes cerradas en el turno</strong>
+          <span class="muted small"> · cobradas en esta caja y anuladas mientras estuvo abierta</span>
+          <div class="table-wrap" style="margin-top: .4rem">
+            <table class="table small">
+              <thead><tr><th>Orden</th><th>Estado</th><th>Hora</th><th class="num">Total</th><th /></tr></thead>
+              <tbody>
+                <tr v-for="o in detail.orders" :key="o.id">
+                  <td><strong>#{{ o.code }}</strong><div class="muted small">{{ o.tab_name || ORDER_TYPES[o.type] || o.type }}</div></td>
+                  <td>
+                    <span v-if="o.status === 'paid'" class="badge ok">Cobrada · {{ PAY_METHODS[o.payment_method] || o.payment_method }}</span>
+                    <template v-else><span class="badge danger">Anulada</span><div v-if="o.cancel_reason" class="muted small">{{ o.cancel_reason }}</div></template>
+                  </td>
+                  <td>{{ fmt(o.paid_at || o.cancelled_at) }}</td>
+                  <td class="num">{{ biz.money(o.total) }}</td>
+                  <td class="num"><button class="btn sm ghost" title="Historial de la orden (ediciones, cocina, anulación, cobro)" @click="historyOf = o.id">🕘 Historial</button></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div v-if="detail.report.findings?.length">
+          <strong>Órdenes sin marchar (revisión del administrador)</strong>
+          <div class="table-wrap" style="margin-top: .4rem">
+            <table class="table small">
+              <thead><tr><th>Orden</th><th>Responsable</th><th>Explicación</th><th class="num">Valor</th></tr></thead>
+              <tbody>
+                <tr v-for="f in detail.report.findings" :key="f.id"><td><button v-if="f.order_id" class="btn sm ghost" title="Historial de la orden" @click="historyOf = f.order_id">🕘 #{{ f.code || f.order_id }}</button><template v-else>#{{ f.code }}</template></td><td>{{ f.user_name }}</td><td>{{ f.explanation }}</td><td class="num">{{ biz.money(f.amount) }}</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div v-if="detail.report.skip_count" class="diff info small">Cierre sin conteo de inventario.</div>
+        <div v-else-if="detail.report.reconciliation?.length">
+          <strong>Conciliación de inventario</strong>
+          <span v-if="detail.report.return_days" class="muted small"> · plazo de devolución: {{ detail.report.return_days }} día(s)</span>
+          <div style="margin-top: .4rem"><CloseReconciliation :rows="detail.report.reconciliation" /></div>
+        </div>
+        <div v-else-if="!detail.report.legacy" class="muted small">Sin movimientos ni diferencias de inventario en el turno.</div>
+
+        <div v-if="detail.report.debts?.length">
+          <strong>Deudas generadas</strong>
+          <div class="table-wrap" style="margin-top: .4rem">
+            <table class="table small">
+              <thead><tr><th>Concepto</th><th>Trabajador</th><th class="num">Monto</th></tr></thead>
+              <tbody>
+                <tr v-for="d in detail.report.debts" :key="d.id"><td>{{ d.concept }}</td><td>{{ d.user_name }}</td><td class="num">{{ biz.money(d.amount) }}</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      <template #footer><button class="btn primary" @click="detail = null">Cerrar</button></template>
+    </Modal>
+    <OrderHistory v-if="isAdmin" :open="!!historyOf" :order-id="historyOf" @close="historyOf = null" />
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useBusiness } from '../stores/business'
 import api, { attempt } from '../api'
-import { PAY_METHODS } from '../modules'
+import { ORDER_TYPES, PAY_METHODS } from '../modules'
 import StatTile from '../components/StatTile.vue'
 import Modal from '../components/Modal.vue'
+import CloseReconciliation from '../components/CloseReconciliation.vue'
+import OrderHistory from '../components/OrderHistory.vue'
 
 const biz = useBusiness()
 const s = ref(null)
@@ -248,14 +381,21 @@ const notes = ref('')
 const responsible = ref('')
 const members = ref([])
 const isAdmin = computed(() => biz.can('owner', 'admin'))
+const historyOf = ref(null) // order whose history is open (owner / admin)
 const mv = reactive({ type: 'out', amount: null, reason: '' })
+const cashSettings = ref({ out_admin_only: false })
+// only the owner/admin may take cash out when the business says so; a worker must always say why
+const outBlocked = computed(() => !isAdmin.value && cashSettings.value.out_admin_only)
+const reasonRequired = computed(() => mv.type === 'in' || !isAdmin.value)
+watch(outBlocked, (blocked) => { if (blocked) mv.type = 'in' }, { immediate: true })
 
 const fmt = (d) => (d ? new Date(d).toLocaleString('es', { dateStyle: 'short', timeStyle: 'short' }) : '—')
 const diff = computed(() => Math.round(((closing.value || 0) - (s.value?.expected_cash || 0)) * 100) / 100)
 
 async function load() {
-  const [c, h] = await Promise.all([biz.get('cash/current'), biz.get('cash/history')])
+  const [c, h] = await Promise.all([biz.get('cash/current'), isAdmin.value ? biz.get('cash/closes') : Promise.resolve([])])
   s.value = c.session
+  if (c.settings) cashSettings.value = c.settings
   history.value = h
   loaded.value = true
 }
@@ -264,12 +404,12 @@ async function open() {
   if (r) s.value = r.session
 }
 async function move() {
-  const r = await attempt(() => biz.post('cash/movement', mv), 'Movimiento registrado')
+  if (mv.type === 'out' && outBlocked.value) return
+  const r = await attempt(() => biz.post('cash/movement', { ...mv, reason: mv.reason.trim() || null }), 'Movimiento registrado')
   if (r) { s.value = r.session; mv.amount = null; mv.reason = '' }
 }
 const hasClosing = computed(() => closing.value !== null && closing.value !== '' && !Number.isNaN(Number(closing.value)))
 const isNum = (v) => v !== '' && v !== null && v !== undefined && !Number.isNaN(Number(v))
-const n = (v) => Math.round((Number(v) || 0) * 10000) / 10000
 
 // Cierre de turno
 const sheet = ref(null)
@@ -286,10 +426,108 @@ const filter = ref('')
 const result = ref(null)
 const usedReturnDays = ref(3)
 
-const visibleProducts = computed(() => {
-  const q = filter.value.trim().toLowerCase()
-  return (sheet.value?.products || []).filter((p) => !q || p.name.toLowerCase().includes(q))
+// Conteo con catálogos grandes: por categoría, búsqueda, lector de código de barras y progreso guardado en el navegador
+const catFilter = ref('all')
+const onlyMissing = ref(false)
+const scanCode = ref('')
+const scanAdds = ref(true)
+const scanMsg = ref(null)
+const scanInput = ref(null)
+const flashId = ref(null)
+const draftSavedAt = ref(null)
+const catKey = (p) => (p.category_id ? String(p.category_id) : 'none')
+const groups = computed(() => {
+  if (!sheet.value) return []
+  const names = Object.fromEntries((sheet.value.categories || []).map((c) => [String(c.id), c.name]))
+  const order = (sheet.value.categories || []).map((c) => String(c.id))
+  const map = new Map()
+  for (const p of sheet.value.products) {
+    const k = catKey(p)
+    if (!map.has(k)) map.set(k, { key: k, name: names[k] || 'Sin categoría', products: [], total: 0, done: 0 })
+    const g = map.get(k)
+    g.products.push(p)
+    g.total++
+    if (isNum(counts[p.id])) g.done++
+  }
+  const rank = (k) => (k === 'none' ? Infinity : order.indexOf(k) === -1 ? order.length : order.indexOf(k))
+  return [...map.values()].sort((a, b) => rank(a.key) - rank(b.key))
 })
+const visibleGroups = computed(() => {
+  const q = filter.value.trim().toLowerCase()
+  return groups.value
+    .filter((g) => catFilter.value === 'all' || g.key === catFilter.value)
+    .map((g) => ({
+      ...g,
+      items: g.products.filter((p) => (!q || p.name.toLowerCase().includes(q) || (p.barcode || '').toLowerCase().includes(q)) && (!onlyMissing.value || !isNum(counts[p.id]))),
+    }))
+    .filter((g) => g.items.length)
+})
+const visibleProducts = computed(() => visibleGroups.value.flatMap((g) => g.items))
+
+/** Lector: busca por código de barras; si no, por nombre exacto o por una única coincidencia parcial. */
+async function scan() {
+  const code = scanCode.value.trim()
+  if (!code || !sheet.value) return
+  const list = sheet.value.products
+  const low = code.toLowerCase()
+  let p = list.find((x) => x.barcode && String(x.barcode).toLowerCase() === low) || list.find((x) => x.name.toLowerCase() === low)
+  if (!p) {
+    const partial = list.filter((x) => x.name.toLowerCase().includes(low))
+    if (partial.length === 1) p = partial[0]
+    else {
+      scanMsg.value = { ok: false, text: partial.length ? `"${code}" coincide con ${partial.length} productos: escribe más o búscalo en la lista.` : `No hay un producto contable con el código "${code}".` }
+      scanCode.value = ''
+      return
+    }
+  }
+  if (scanAdds.value) counts[p.id] = Math.round(((isNum(counts[p.id]) ? Number(counts[p.id]) : 0) + 1) * 1000) / 1000
+  scanMsg.value = { ok: true, text: scanAdds.value ? `${p.name}: ${counts[p.id]} ${p.unit || ''}` : `${p.name}: escribe la cantidad contada` }
+  scanCode.value = ''
+  if (catFilter.value !== 'all' && catFilter.value !== catKey(p)) catFilter.value = catKey(p)
+  if (filter.value) filter.value = ''
+  if (onlyMissing.value && scanAdds.value) onlyMissing.value = false
+  flashId.value = p.id
+  setTimeout(() => { if (flashId.value === p.id) flashId.value = null }, 1200)
+  await nextTick()
+  const input = document.getElementById(`count-${p.id}`)
+  input?.scrollIntoView({ block: 'nearest' })
+  if (scanAdds.value) scanInput.value?.focus()
+  else input?.focus()
+}
+
+const draftKey = () => (s.value ? `gp:cash-count:${biz.slug}:${s.value.id}` : null)
+function saveDraft() {
+  const key = draftKey()
+  if (!key || !sheet.value) return
+  const filled = Object.fromEntries(Object.entries(counts).filter(([, v]) => isNum(v)))
+  const ex = Object.fromEntries(Object.entries(explanations).filter(([, v]) => String(v || '').trim()))
+  try {
+    if (!Object.keys(filled).length && !Object.keys(ex).length) { localStorage.removeItem(key); draftSavedAt.value = null; return }
+    localStorage.setItem(key, JSON.stringify({ counts: filled, explanations: ex, at: Date.now() }))
+    draftSavedAt.value = Date.now()
+  } catch { /* storage full or disabled: the count just is not kept */ }
+}
+function loadDraft() {
+  const key = draftKey()
+  if (!key) return null
+  try { return JSON.parse(localStorage.getItem(key) || 'null') } catch { return null }
+}
+function clearDraft() {
+  const key = draftKey()
+  if (key) try { localStorage.removeItem(key) } catch { /* ignore */ }
+  draftSavedAt.value = null
+}
+function resetCount() {
+  if (!confirm('¿Borrar todo lo contado hasta ahora?')) return
+  sheet.value.products.forEach((p) => { counts[p.id] = '' })
+  saveDraft()
+}
+let draftTimer = null
+watch([counts, explanations], () => {
+  if (!showClose.value) return
+  clearTimeout(draftTimer)
+  draftTimer = setTimeout(saveDraft, 300)
+}, { deep: true })
 const countedN = computed(() => (sheet.value?.products || []).filter((p) => isNum(counts[p.id])).length)
 const uncounted = computed(() => (sheet.value?.products.length || 0) - countedN.value)
 const unexplained = computed(() => (sheet.value?.orders || []).filter((o) => o.kind === 'unfired' && !String(explanations[o.id] || '').trim()).length)
@@ -318,10 +556,21 @@ async function startClose() {
   Object.keys(counts).forEach((k) => delete counts[k])
   Object.keys(explanations).forEach((k) => delete explanations[k])
   r.products.forEach((p) => { counts[p.id] = '' })
+  // progreso guardado en este navegador (misma caja, mismo negocio)
+  const draft = loadDraft()
+  if (draft) {
+    r.products.forEach((p) => { if (isNum(draft.counts?.[p.id])) counts[p.id] = Number(draft.counts[p.id]) })
+    r.orders.forEach((o) => { if (draft.explanations?.[o.id]) explanations[o.id] = draft.explanations[o.id] })
+    draftSavedAt.value = draft.at || null
+  } else draftSavedAt.value = null
   carry.value = []
   consequences.value = false
   skipCount.value = false
   filter.value = ''
+  catFilter.value = 'all'
+  onlyMissing.value = false
+  scanCode.value = ''
+  scanMsg.value = null
   returnDays.value = r.default_return_days || 3
   showClose.value = true
 }
@@ -345,6 +594,7 @@ async function submitClose() {
   submitting.value = false
   if (!res) return
   usedReturnDays.value = body.return_days || sheet.value.default_return_days || 3
+  clearDraft()
   showClose.value = false
   sheet.value = null
   closing.value = null
@@ -355,8 +605,6 @@ async function submitClose() {
 }
 
 const cashDiff = computed(() => Number(result.value?.session?.difference) || 0)
-const sold = (r) => (r.movements?.sale || 0) + (r.movements?.production || 0)
-const others = (r) => Object.entries(r.movements || {}).reduce((a, [k, v]) => (k === 'sale' || k === 'production' ? a : a + Number(v || 0)), 0)
 const shortages = computed(() => (result.value?.reconciliation || []).some((r) => r.counted != null && r.difference < 0))
 const dueText = computed(() => {
   const d = new Date()
@@ -369,15 +617,23 @@ const allDebts = computed(() => {
   if (cd && !ds.some((d) => d.id === cd.id)) ds.unshift(cd)
   return ds
 })
-const orderSummary = computed(() => {
-  const o = result.value?.orders || {}
+function summarizeOrders(o = {}) {
   const cnt = (x) => (Array.isArray(x) ? x.length : Number(x) || 0)
   return [
     cnt(o.carried) && `${cnt(o.carried)} dejada(s) para el siguiente turno`,
     cnt(o.charged) && `${cnt(o.charged)} marchada(s) sin cobrar, cargada(s) como deuda al responsable`,
     cnt(o.unfired) && `${cnt(o.unfired)} sin marchar, pendiente(s) de revisión`,
   ].filter(Boolean)
-})
+}
+const orderSummary = computed(() => summarizeOrders(result.value?.orders || {}))
+
+// Historial de cierres (dueño / administrador)
+const detail = ref(null)
+const detailOrders = computed(() => summarizeOrders(detail.value?.report?.orders || {}))
+async function openDetail(h) {
+  const r = await attempt(() => biz.get(`cash/closes/${h.id}`))
+  if (r) detail.value = r
+}
 
 onMounted(() => {
   load()
@@ -390,5 +646,12 @@ onMounted(() => {
 .diff { padding: .6rem; border-radius: 8px; }
 .dim { opacity: .5; }
 input.missing { border-color: var(--danger, #dc2626); }
+.chips { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: .6rem; }
+.chip { border: 1px solid var(--border, #e2e8f0); background: transparent; border-radius: 999px; padding: .25rem .7rem; font-size: .85rem; cursor: pointer; }
+.chip.active { border-color: var(--primary, #2563eb); background: #dbeafe; }
+.chip.done { border-color: var(--ok, #16a34a); }
+.group-row td { background: var(--bg-soft, #f8fafc); }
+tr.flash td { background: #fef9c3; transition: background .3s; }
+.scan-bad { color: var(--danger, #dc2626); }
 .diff.ok { background: #dcfce7; } .diff.info { background: #dbeafe; } .diff.bad { background: #fee2e2; }
 </style>

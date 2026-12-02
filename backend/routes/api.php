@@ -8,6 +8,7 @@ use App\Http\Controllers\Tenant\CategoryController;
 use App\Http\Controllers\Tenant\CustomerController;
 use App\Http\Controllers\Tenant\DebtController;
 use App\Http\Controllers\Tenant\KitchenController;
+use App\Http\Controllers\Tenant\OrderAuditController;
 use App\Http\Controllers\Tenant\OrderController;
 use App\Http\Controllers\Tenant\ProductController;
 use App\Http\Controllers\Tenant\RecipeController;
@@ -82,6 +83,7 @@ Route::middleware('auth:sanctum')->group(function () {
             Route::delete('products/{id}', [ProductController::class, 'destroy']);
             Route::post('products/{id}/stock', [ProductController::class, 'adjustStock']);
             Route::post('products/{id}/waste', [ProductController::class, 'waste']);
+            Route::post('products/{id}/recipe-cost', [ProductController::class, 'useRecipeCost']);
             Route::get('inventory/movements', [ProductController::class, 'movements']);
             Route::get('inventory/waste', [ProductController::class, 'wastes']);
         });
@@ -101,21 +103,30 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('orders/{id}/pay', [OrderController::class, 'pay'])->middleware($cash);
 
         // cash register
-        Route::middleware($cash)->group(function () {
+        Route::middleware($cash)->group(function () use ($admin) {
             Route::get('cash/current', [CashController::class, 'current']);
             Route::get('cash/history', [CashController::class, 'history']);
             Route::get('cash/close-sheet', [CashController::class, 'closeSheet']);
             Route::post('cash/open', [CashController::class, 'open']);
             Route::post('cash/movement', [CashController::class, 'movement']);
             Route::post('cash/close', [CashController::class, 'close']);
+            Route::get('cash/settings', [CashController::class, 'settings']);
+            Route::put('cash/settings', [CashController::class, 'updateSettings'])->middleware($admin);
+            Route::get('cash/closes', [CashController::class, 'closes'])->middleware($admin);
+            Route::get('cash/closes/{id}', [CashController::class, 'closeDetail'])->middleware($admin)->whereNumber('id');
         });
 
         // worker debts (owner/admin manage; everyone else only sees and reports their own)
         Route::get('debts', [DebtController::class, 'index']);
         Route::post('debts/{id}/report-recovery', [DebtController::class, 'reportRecovery']);
+        // anyone may register a card/transfer payment of their own debt: it waits for an owner/admin confirmation
+        Route::post('debts/{id}/payments', [DebtController::class, 'pay']);
+        Route::get('debts/{id}/payments/{paymentId}/proof', [DebtController::class, 'proof']);
         Route::middleware($admin)->group(function () {
             Route::get('debts/summary', [DebtController::class, 'summary']);
-            Route::post('debts/{id}/payments', [DebtController::class, 'pay']);
+            Route::get('debts/pending-payments', [DebtController::class, 'pendingPayments']);
+            Route::post('debts/{id}/payments/{paymentId}/confirm', [DebtController::class, 'confirmPayment']);
+            Route::post('debts/{id}/payments/{paymentId}/reject', [DebtController::class, 'rejectPayment']);
             Route::post('debts/{id}/validate-recovery', [DebtController::class, 'validateRecovery']);
             Route::post('debts/{id}/reject-recovery', [DebtController::class, 'rejectRecovery']);
         });
@@ -123,6 +134,12 @@ Route::middleware('auth:sanctum')->group(function () {
         // orders left without marchar at a shift close: the worker explains, owner/admin decide
         Route::get('shift-findings', [ShiftFindingController::class, 'index']);
         Route::post('shift-findings/{id}/decide', [ShiftFindingController::class, 'decide'])->middleware($admin);
+
+        // audit trail of orders: history of an order and suspicious cancellations (owner/admin)
+        Route::middleware($admin)->group(function () {
+            Route::get('orders/{id}/events', [OrderAuditController::class, 'events'])->whereNumber('id');
+            Route::get('audit/suspicious', [OrderAuditController::class, 'suspicious']);
+        });
 
         // kitchen / bar display
         Route::middleware('module:kitchen')->group(function () use ($admin) {
@@ -150,6 +167,7 @@ Route::middleware('auth:sanctum')->group(function () {
         // reservations
         Route::middleware(['module:reservations', $sell])->group(function () {
             Route::get('reservations', [ReservationController::class, 'index']);
+            Route::get('reservations/alerts', [ReservationController::class, 'alerts']);
             Route::post('reservations', [ReservationController::class, 'store']);
             Route::put('reservations/{id}', [ReservationController::class, 'update']);
             Route::delete('reservations/{id}', [ReservationController::class, 'destroy']);

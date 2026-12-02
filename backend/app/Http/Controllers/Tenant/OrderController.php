@@ -8,10 +8,9 @@ use App\Models\Tenant\DiningTable;
 use App\Models\Tenant\Order;
 use App\Models\Tenant\OrderItem;
 use App\Models\Tenant\Product;
-use App\Models\Tenant\StockMovement;
-use App\Models\Tenant\Waste;
 use App\Models\Tenant\Reservation;
 use App\Services\CreditService;
+use App\Services\OrderAudit;
 use App\Services\OrderCancellation;
 use App\Services\OrderFlow;
 use App\Services\StaffDebts;
@@ -101,7 +100,7 @@ class OrderController extends TenantController
         $order = $this->tenantDb()->transaction(function () use ($data, $business, $request) {
             $order = $this->createOrder($data, $business, $request);
             if (! empty($data['fire'])) {
-                $this->flow->fire($order, $request->user());
+                $this->flow->fire($order, $request->user(), confirmShortage: $request->boolean('confirm_shortage'));
             }
 
             return $order;
@@ -114,6 +113,7 @@ class OrderController extends TenantController
     {
         if ($data['type'] === 'table') {
             $table = DiningTable::lockForUpdate()->findOrFail($data['table_id']);
+            $this->availability->assertInService($table);
             if (Order::where('table_id', $table->id)->where('status', 'open')->exists()) {
                 throw ValidationException::withMessages(['table_id' => 'La mesa ya tiene una orden abierta.']);
             }
@@ -158,6 +158,7 @@ class OrderController extends TenantController
             // move to another table
             if (! empty($data['table_id']) && $order->type === 'table' && $data['table_id'] != $order->table_id) {
                 $target = DiningTable::lockForUpdate()->findOrFail($data['table_id']);
+                $this->availability->assertInService($target);
                 if (Order::where('table_id', $target->id)->where('status', 'open')->exists()) {
                     throw ValidationException::withMessages(['table_id' => 'La mesa destino está ocupada.']);
                 }
@@ -181,6 +182,7 @@ class OrderController extends TenantController
                     $order->{$f} = $data[$f] ?? ($f === 'discount' ? 0 : null);
                 }
             }
+            app(OrderAudit::class)->recordEdits($order, $request->user()); // updated_by + history once marchada
             $order->save();
             $order->recalculate();
 
@@ -203,7 +205,7 @@ class OrderController extends TenantController
             $order = $this->lockedOpenOrder($id);
             $this->addItemsTo($order, $data['items'], $business);
             if (! empty($data['fire'])) {
-                $this->flow->fire($order, $request->user());
+                $this->flow->fire($order, $request->user(), confirmShortage: $request->boolean('confirm_shortage'));
             }
 
             return $order;
@@ -218,7 +220,7 @@ class OrderController extends TenantController
         $order = $this->tenantDb()->transaction(function () use ($request, $id) {
             $order = Order::lockForUpdate()->findOrFail($id);
             abort_unless($order->status === 'open', 422, 'La orden ya está cerrada.');
-            $fired = $this->flow->fire($order, $request->user());
+            $fired = $this->flow->fire($order, $request->user(), confirmShortage: $request->boolean('confirm_shortage'));
             if ($fired === 0) {
                 throw ValidationException::withMessages(['order' => 'No hay productos por marchar.']);
             }
@@ -308,6 +310,7 @@ class OrderController extends TenantController
                     'Este pedido ya es deuda del cliente: no se puede cambiar de cliente.');
                 $order->customer_id = $this->validCustomerId($business, $data['customer_id']);
             }
+            app(OrderAudit::class)->recordEdits($order, $request->user());
             $order->recalculate();
 
             // the customer's side: debt of a marchada order, fund (saldo a favor) and credit. What is left
@@ -323,6 +326,8 @@ class OrderController extends TenantController
             }
 
             // what was marchado already left the inventory; a direct sale leaves it now
+            // (missing ingredients must be confirmed, as when marchando)
+            $this->flow->guardShortages($order, $order->items, $request->user(), $request->boolean('confirm_shortage'));
             foreach ($order->items as $item) {
                 $this->flow->deduct($item, $order, $request->user(), 'Venta');
                 if (! $item->fired_at) {
@@ -341,6 +346,7 @@ class OrderController extends TenantController
             $order->save();
 
             // kitchen items are considered served once paid
+            app(OrderAudit::class)->paid($order, $request->user());
             $order->items()->whereIn('kitchen_status', ['draft', 'pending', 'preparing', 'ready'])->update(['kitchen_status' => 'served']);
 
             if ($order->table_id) {
@@ -409,6 +415,7 @@ class OrderController extends TenantController
                 $existing->quantity += $row['quantity'];
                 $existing->total = round($existing->price * $existing->quantity, 2);
                 $existing->save();
+
                 continue;
             }
 

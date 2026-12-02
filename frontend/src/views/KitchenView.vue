@@ -37,21 +37,39 @@
             </button>
           </div>
           <label v-if="canSwap(it)" class="small variation">Variación
-            <select :value="it.recipe_id" @change="swap(it, +$event.target.value)">
+            <select :value="it.recipe_id" @change="askSwap(it, $event)">
               <option v-for="o in it.recipe_options" :key="o.id" :value="o.id">{{ optionLabel(o, it) }}</option>
             </select>
           </label>
         </div>
       </div>
     </div>
+
+    <Modal :open="!!swapping.item" title="Cambiar variación" width="440px" @close="swapping.item = null">
+      <form v-if="swapping.item" @submit.prevent="confirmSwap">
+        <p class="small">
+          {{ +swapping.item.quantity }}× <strong>{{ swapping.item.name }}</strong>:
+          {{ recipeName(swapping.item) || 'receta actual' }} → <strong>{{ swapping.item.recipe_options.find((o) => o.id === swapping.recipeId)?.name }}</strong>
+        </p>
+        <label class="field">Motivo del cambio (obligatorio)
+          <input v-model="swapping.reason" required maxlength="190" placeholder="Ej.: se acabó la leche, lo pidió el cliente…" />
+        </label>
+        <div class="row" style="margin-top: .8rem">
+          <span class="spacer" />
+          <button type="button" class="btn" @click="swapping.item = null">Cancelar</button>
+          <button class="btn primary" :disabled="!swapping.reason.trim()">Cambiar variación</button>
+        </div>
+      </form>
+    </Modal>
   </div>
 </template>
 
 <script setup>
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useBusiness } from '../stores/business'
 import { attempt } from '../api'
 import { ORDER_TYPES } from '../modules'
+import Modal from '../components/Modal.vue'
 
 const biz = useBusiness()
 const tickets = ref([])
@@ -95,8 +113,18 @@ function optionLabel(o, it) {
   const short = o.id === it.recipe_id ? [] : o.lines.filter((l) => Number(l.stock) < Number(l.needed)).map((l) => l.name)
   return `${o.name}${o.is_default ? ' (por defecto)' : ''}${short.length ? ` ⚠ falta ${short.join(', ')}` : ''}`
 }
-async function swap(it, recipeId) {
-  const r = await attempt(() => biz.put(`kitchen/items/${it.id}/recipe`, { recipe_id: recipeId }), 'Variación cambiada')
+// a variation change is audited: the preparer must say why
+const swapping = reactive({ item: null, recipeId: null, reason: '' })
+function askSwap(it, event) {
+  const recipeId = +event.target.value
+  event.target.value = it.recipe_id // the select only changes once the change is confirmed
+  if (recipeId === it.recipe_id) return
+  Object.assign(swapping, { item: it, recipeId, reason: '' })
+}
+async function confirmSwap() {
+  const it = swapping.item
+  const r = await attempt(() => biz.put(`kitchen/items/${it.id}/recipe`, { recipe_id: swapping.recipeId, reason: swapping.reason.trim() }), 'Variación cambiada')
+  if (r) swapping.item = null
   load()
   return r
 }

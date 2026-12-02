@@ -25,14 +25,21 @@ use Illuminate\Validation\ValidationException;
  */
 class OrderCancellation
 {
-    public function __construct(private OrderFlow $flow, private StaffDebts $debts, private CreditService $credit) {}
+    public function __construct(private OrderFlow $flow, private StaffDebts $debts, private CreditService $credit, private OrderAudit $audit) {}
 
     /**
+     * Lock order (same as the kitchen and the payment): the ORDER row first, then its lines, so the
+     * kitchen state each line is classified with cannot change underneath it. The order is locked
+     * again here (a no-op when the caller already did) so every caller follows that order.
+     *
      * @return array{debt: ?StaffDebt, summary: array{released:int, merma:int, charged:int}}
      */
     public function cancel(Order $order, User $actor, Business $business, ?string $reason, ?int $responsibleId, bool $waive, bool $isAdmin): array
     {
-        $fired = $order->items()->whereNotNull('fired_at')->get();
+        Order::lockForUpdate()->findOrFail($order->id);
+        $order->refresh();
+        abort_unless($order->status === 'open', 422, 'La orden ya está cerrada.');
+        $fired = $order->items()->whereNotNull('fired_at')->lockForUpdate()->get();
         $debt = null;
         $summary = ['released' => 0, 'merma' => 0, 'charged' => 0];
 
@@ -84,6 +91,12 @@ class OrderCancellation
             $summary = ['released' => $free->count(), 'merma' => $prepLoss->count(), 'charged' => $charged->count()];
         }
 
+        $outcomes = $free->mapWithKeys(fn ($i) => [$i->id => 'released'])
+            ->union($prepLoss->mapWithKeys(fn ($i) => [$i->id => 'merma']))
+            ->union($charged->mapWithKeys(fn ($i) => [$i->id => $waive ? 'waived' : 'charged']));
+        $this->audit->cancelled($order, $actor, $fired, $outcomes->all(), $reason, $summary,
+            $fired->isNotEmpty() ? $responsible : null);
+
         $this->credit->onCancel($order);
 
         $order->update([
@@ -110,9 +123,10 @@ class OrderCancellation
 
                 continue;
             }
-            $cost = (float) ($item->product_id ? Product::whereKey($item->product_id)->value('cost') : 0);
+            $product = $item->product_id ? Product::whereKey($item->product_id)->first(['id', 'cost', 'unit']) : null;
+            $cost = (float) ($product?->cost ?? 0);
             Waste::create([
-                'product_id' => $item->product_id, 'name' => $item->name, 'quantity' => $item->quantity,
+                'product_id' => $item->product_id, 'name' => $item->name, 'quantity' => $item->quantity, 'unit' => $product?->unit ?: 'u',
                 'unit_cost' => $cost, 'total_cost' => round($cost * $item->quantity, 2),
                 'reason' => 'cancelled_order', 'source' => 'cancelled_order', 'order_id' => $order->id,
                 'stock_adjusted' => false, 'notes' => mb_substr("Orden #{$order->code}: {$reason}", 0, 190),

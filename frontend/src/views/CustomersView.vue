@@ -35,7 +35,7 @@
                 <span v-else>{{ biz.money(c.balance) }}</span>
               </td>
               <td class="num row" style="justify-content: flex-end">
-                <button v-if="c.balance > 0" class="btn sm ok" @click="payment = { customer: c, amount: c.balance, method: 'cash', notes: '' }">Abonar</button>
+                <button v-if="c.balance > 0" class="btn sm ok" @click="startPayment(c)">Abonar</button>
                 <button v-if="canFund" class="btn sm" @click="openFund(c)">Fondo</button>
                 <button class="btn sm" @click="edit(c)">Editar</button>
               </td>
@@ -63,7 +63,17 @@
 
     <Modal :open="!!payment" :title="`Abono de ${payment?.customer.name}`" @close="payment = null">
       <form v-if="payment" id="payform" class="form-grid" @submit.prevent="savePayment">
-        <p class="muted" style="grid-column: 1 / -1">Deuda actual: <strong>{{ biz.money(payment.customer.balance) }}</strong></p>
+        <p class="muted" style="grid-column: 1 / -1; margin: 0">Deuda actual: <strong>{{ biz.money(payment.customer.balance) }}</strong></p>
+        <div v-if="payment.orders.length" class="pay-orders" style="grid-column: 1 / -1">
+          <div class="small"><strong>¿Qué pedido paga?</strong> <span class="muted">Si no eliges ninguno, el abono se aplica a los pedidos más antiguos primero.</span></div>
+          <label v-for="o in payment.orders" :key="o.order_id" class="check pay-order">
+            <input v-model="payment.selected" type="checkbox" :value="o.order_id" @change="syncPaymentAmount" />
+            <span>#{{ o.code }}</span>
+            <span class="muted small">{{ fmtDate(o.created_at) }} · {{ o.kind === 'open' ? 'por cobrar' : 'a crédito' }}</span>
+            <span class="spacer" />
+            <span class="small">Resta <strong>{{ biz.money(o.remaining) }}</strong></span>
+          </label>
+        </div>
         <label class="field">Monto<input v-model.number="payment.amount" type="number" min="0.01" step="0.01" :max="payment.customer.balance" required /></label>
         <label class="field">Método<select v-model="payment.method"><option value="cash">Efectivo</option><option value="card">Tarjeta</option><option value="transfer">Transferencia</option></select></label>
         <label class="field" style="grid-column: 1 / -1">Nota<input v-model="payment.notes" /></label>
@@ -125,11 +135,15 @@
           <div class="row" style="margin-bottom: .4rem">
             <strong>#{{ o.code }}</strong>
             <span class="muted small">{{ fmtDate(o.created_at || o.marched_at || o.updated_at) }}</span>
+            <span v-if="o.debt" class="badge" :class="DEBT_STATE[o.debt.state]?.tone">{{ DEBT_STATE[o.debt.state]?.label }}</span>
             <span class="spacer" />
             <strong>{{ biz.money(o.credit_amount ?? o.total) }}</strong>
+            <button v-if="o.debt?.remaining > 0" class="btn sm ok" @click="startPayment(detail.customer, [o.id])">Abonar</button>
             <button v-if="canCharge" class="btn sm primary" @click="charge(o)">Cobrar</button>
           </div>
-          <div v-if="o.fund_used > 0" class="muted small" style="margin-bottom: .4rem">Pagado con saldo a favor: {{ biz.money(o.fund_used) }} · Deuda: {{ biz.money(o.credit_amount ?? 0) }}</div>
+          <div v-if="o.fund_used > 0" class="muted small" style="margin-bottom: .4rem">
+            Ya pagado (saldo a favor y abonos): {{ biz.money(o.fund_used) }}<template v-if="o.debt?.paid > 0"> · abonos: {{ biz.money(o.debt.paid) }}</template> · Deuda: {{ biz.money(o.credit_amount ?? 0) }}
+          </div>
           <div class="table-wrap"><table class="table small">
             <thead><tr><th>Producto</th><th class="num">Valor</th><th class="num">Total</th></tr></thead>
             <tbody><tr v-for="(i, k) in o.items || []" :key="k"><td>{{ i.name }} × {{ i.quantity }}</td><td class="num">{{ biz.money(i.price) }}</td><td class="num">{{ biz.money(i.total) }}</td></tr></tbody>
@@ -149,9 +163,16 @@
           <summary>
             <strong>#{{ o.code }}</strong>
             <span class="muted small">{{ fmtDate(o.paid_at) }}</span>
+            <span v-if="o.debt" class="badge" :class="DEBT_STATE[o.debt.state]?.tone">{{ DEBT_STATE[o.debt.state]?.label }}</span>
             <span class="spacer" />
+            <span v-if="o.debt && o.debt.state !== 'paid'" class="small">Resta <strong>{{ biz.money(o.debt.remaining) }}</strong> de</span>
             <strong>{{ biz.money(o.total) }}</strong>
+            <button v-if="o.debt?.remaining > 0" type="button" class="btn sm ok" @click.prevent="startPayment(detail.customer, [o.id])">Abonar</button>
+            <button v-if="isAdmin" type="button" class="btn sm ghost" title="Historial de la orden (ediciones, cocina, cobro)" @click.prevent="historyOf = o.id">🕘</button>
           </summary>
+          <div v-if="o.debt" class="muted small" style="margin: .3rem 0">
+            Deuda {{ biz.money(o.debt.original) }} · Abonado {{ biz.money(o.debt.paid) }} · Resta {{ biz.money(o.debt.remaining) }}<template v-if="o.fund_used > 0"> · Pagado con saldo a favor: {{ biz.money(Math.max(0, o.total - o.debt.original)) }}</template>
+          </div>
           <div class="table-wrap"><table class="table small">
             <tbody><tr v-for="(i, k) in o.items || []" :key="k"><td>{{ i.name }} × {{ i.quantity }}</td><td class="num">{{ biz.money(i.price) }}</td><td class="num">{{ biz.money(i.total) }}</td></tr></tbody>
           </table></div>
@@ -162,20 +183,28 @@
           <div>
             <h3>Compras recientes</h3>
             <div class="table-wrap"><table class="table small"><tbody>
-              <tr v-for="o in detail.orders" :key="o.id"><td>#{{ o.code }}</td><td>{{ fmtDate(o.paid_at) }}</td><td><span class="badge">{{ PM[o.payment_method] }}</span></td><td class="num">{{ biz.money(o.total) }}</td></tr>
+              <tr v-for="o in detail.orders" :key="o.id">
+                <td><button v-if="isAdmin" class="btn sm ghost" title="Historial de la orden (ediciones, cocina, cobro)" @click="historyOf = o.id">🕘 #{{ o.code }}</button><template v-else>#{{ o.code }}</template></td>
+                <td>{{ fmtDate(o.paid_at) }}</td><td><span class="badge">{{ PM[o.payment_method] }}</span></td><td class="num">{{ biz.money(o.total) }}</td>
+              </tr>
             </tbody></table></div>
             <div v-if="!detail.orders.length" class="empty small">Sin compras</div>
           </div>
           <div>
             <h3>Abonos</h3>
             <div class="table-wrap"><table class="table small"><tbody>
-              <tr v-for="p in detail.payments" :key="p.id"><td>{{ fmtDate(p.created_at) }}</td><td>{{ PM[p.method] }}</td><td class="num">{{ biz.money(p.amount) }}</td></tr>
+              <tr v-for="p in detail.payments" :key="p.id">
+                <td>{{ fmtDate(p.created_at) }}</td><td>{{ PM[p.method] }}</td>
+                <td class="small muted">{{ (p.applied_to || []).length ? (p.applied_to || []).map((a) => `#${a.code ?? a.order_id}`).join(', ') : '—' }}</td>
+                <td class="num">{{ biz.money(p.amount) }}</td>
+              </tr>
             </tbody></table></div>
             <div v-if="!detail.payments.length" class="empty small">Sin abonos</div>
           </div>
         </div>
       </div>
     </Modal>
+    <OrderHistory v-if="isAdmin" :open="!!historyOf" :order-id="historyOf" @close="historyOf = null" />
   </div>
 </template>
 
@@ -187,13 +216,17 @@ import { attempt } from '../api'
 import { PAY_METHODS } from '../modules'
 import Modal from '../components/Modal.vue'
 import StatTile from '../components/StatTile.vue'
+import OrderHistory from '../components/OrderHistory.vue'
 
 const biz = useBusiness()
 const router = useRouter()
 const route = useRoute()
 const canCharge = biz.can('owner', 'admin', 'cajero')
 const canFund = biz.can('owner', 'admin')
+const isAdmin = canFund // owner / admin: history of an order
+const historyOf = ref(null)
 const PM = { ...PAY_METHODS, fund: 'Saldo a favor' }
+const DEBT_STATE = { pending: { label: 'Pendiente', tone: 'warn' }, partial: { label: 'Abono parcial', tone: 'info' }, paid: { label: 'Pagado', tone: 'ok' } }
 const FUND_TYPES = { deposit: 'Depósito', withdraw: 'Retiro', use: 'Uso en orden', release: 'Devuelto por anulación' }
 const list = ref([])
 const search = ref('')
@@ -219,7 +252,8 @@ async function remove() {
 }
 async function savePayment() {
   const p = payment.value
-  if (await attempt(() => biz.post(`customers/${p.customer.id}/payments`, { amount: p.amount, method: p.method, notes: p.notes }), 'Abono registrado')) { payment.value = null; load() }
+  const body = { amount: p.amount, method: p.method, notes: p.notes, order_ids: p.selected.length ? p.selected : undefined }
+  if (await attempt(() => biz.post(`customers/${p.customer.id}/payments`, body), 'Abono registrado')) { payment.value = null; load() }
 }
 async function openDetail(c) { detail.value = await biz.get(`customers/${c.id}`) }
 const available = (c) => (c.credit_limit ? c.credit_limit - c.balance : null)
@@ -239,7 +273,21 @@ async function saveFund() {
     load()
   }
 }
-function startPayment(c) { detail.value = null; payment.value = { customer: c, amount: c.balance, method: 'cash', notes: '' } }
+// the abono can target specific credit orders; without a choice it pays the oldest first
+async function startPayment(c, selected = []) {
+  const d = await attempt(() => biz.get(`customers/${c.id}`))
+  if (!d) return
+  detail.value = null
+  payment.value = { customer: d.customer, amount: d.customer.balance, method: 'cash', notes: '', orders: d.debt_orders || [], selected: [...selected] }
+  syncPaymentAmount()
+}
+function syncPaymentAmount() {
+  const p = payment.value
+  if (!p) return
+  const chosen = p.orders.filter((o) => p.selected.includes(o.order_id))
+  const sum = chosen.reduce((a, o) => a + Number(o.remaining || 0), 0)
+  p.amount = Math.round(Math.min(p.customer.balance, chosen.length ? sum : p.customer.balance) * 100) / 100
+}
 function charge(o) { router.push({ name: 'pos', params: { slug: route.params.slug }, query: { order: o.id, pay: '1' } }) }
 
 onMounted(load)
@@ -255,5 +303,7 @@ onMounted(load)
 .order-card { margin-bottom: .6rem; padding: .7rem; }
 .order-card .row { flex-wrap: wrap; }
 .credit-order { border: 1px solid #e2e8f0; border-radius: 8px; padding: .4rem .7rem; margin-bottom: .4rem; }
-.credit-order summary { display: flex; gap: .6rem; align-items: center; cursor: pointer; }
+.credit-order summary { display: flex; gap: .6rem; align-items: center; cursor: pointer; flex-wrap: wrap; }
+.pay-orders { display: grid; gap: .3rem; max-height: 14rem; overflow-y: auto; }
+.pay-order { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; padding: .3rem .5rem; border: 1px solid #e2e8f0; border-radius: 8px; }
 </style>

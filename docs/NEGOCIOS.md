@@ -129,6 +129,10 @@ Cómo trabaja:
 Cómo trabaja:
 1. **Reservaciones:** se registran con nombre, fecha/hora, personas y mesa; estados
    *pendiente, confirmada, sentada, cancelada, no se presentó*. El inicio muestra las de hoy.
+   Si pasan **30 min** de la hora sin sentarlos, la reservación pasa sola a *No llegó* (al abrir la
+   pantalla y cada 5 min con `php artisan gp:no-shows` desde el programador). La pantalla avisa de las
+   que llegan en la próxima hora y resalta las retrasadas. Una mesa puesta **fuera de servicio**
+   (Configuración → Mesas, solo dueño/admin) no se puede reservar ni abrir.
 2. El **mesero** abre la orden de la mesa y agrega platos; puede mover la orden a otra mesa.
 3. Cada plato con “Enviar a cocina” llega a la pantalla **Cocina**, donde el cocinero avanza
    su estado. El mesero ve cuando está listo.

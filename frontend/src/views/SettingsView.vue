@@ -101,12 +101,20 @@
         <h2>Mesas</h2>
         <div class="table-wrap">
         <table class="table small tables-table">
-          <thead><tr><th>Nombre</th><th>Área</th><th class="num">Puestos</th><th></th></tr></thead>
+          <thead><tr><th>Nombre</th><th>Área</th><th class="num">Puestos</th><th>Estado</th><th></th></tr></thead>
           <tbody>
             <tr v-for="t in tables" :key="t.id">
               <td><input v-model="t.name" @change="saveTable(t)" /></td>
               <td><input v-model="t.area" @change="saveTable(t)" /></td>
               <td><input v-model.number="t.seats" type="number" min="1" style="width: 70px" @change="saveTable(t)" /></td>
+              <td>
+                <select :value="t.out_of_service ? 'out_of_service' : 'free'" :disabled="!!t.open_order && !t.out_of_service"
+                  :title="t.open_order ? 'La mesa tiene una orden abierta' : 'Una mesa fuera de servicio no se puede reservar ni abrir'"
+                  @change="setTableService(t, $event)">
+                  <option value="free">Disponible</option>
+                  <option value="out_of_service">🚫 Fuera de servicio</option>
+                </select>
+              </td>
               <td class="num"><button class="btn sm danger" @click="removeTable(t)">✕</button></td>
             </tr>
           </tbody>
@@ -118,6 +126,16 @@
           <input v-model.number="tf.seats" type="number" min="1" style="flex: 1" />
           <button class="btn">Agregar</button>
         </form>
+      </div>
+
+      <div v-if="biz.has('cash')" class="card">
+        <h2>Caja</h2>
+        <label class="row" style="gap: .5rem; align-items: flex-start">
+          <input v-model="cashCfg.out_admin_only" type="checkbox" style="margin-top: .2rem" @change="saveCashCfg" />
+          <span>Solo el dueño o un administrador pueden registrar <strong>salidas de efectivo</strong>
+            <span class="small muted" style="display: block">Si está apagado, los cajeros también pueden, pero siempre deben escribir el motivo y la salida queda a su nombre.</span>
+          </span>
+        </label>
       </div>
 
       <div v-if="biz.current.role === 'owner'" class="card danger-zone">
@@ -133,6 +151,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import api, { attempt } from '../api'
+import { toast } from '../composables/toast'
 import { useBusiness } from '../stores/business'
 import { MODULE_LABELS, ROLES } from '../modules'
 import AddressList from '../components/AddressList.vue'
@@ -148,11 +167,18 @@ const mf = reactive({ kind: 'staff', name: '', username: '', email: '', password
 const roleOptions = computed(() => ['admin', 'cajero', 'mesero', ...(biz.has('kitchen') ? ['cocina'] : [])])
 const roleLabel = (r) => (r === 'cocina' ? biz.kitchenLabel : ROLES[r])
 const tf = reactive({ name: '', area: 'Salón', seats: 4 })
+const cashCfg = reactive({ out_admin_only: false })
+async function saveCashCfg() {
+  const r = await attempt(() => biz.put('cash/settings', { out_admin_only: cashCfg.out_admin_only }), 'Guardado')
+  if (r) Object.assign(cashCfg, r)
+  else cashCfg.out_admin_only = !cashCfg.out_admin_only
+}
 const base = `/businesses/${biz.slug}`
 
 async function load() {
   members.value = (await api.get(`${base}/members`)).data
   if (biz.has('tables')) tables.value = await biz.get('tables')
+  if (biz.has('cash')) Object.assign(cashCfg, await biz.get('cash/settings'))
 }
 async function saveBiz() {
   const r = await attempt(() => api.put(base, bf), 'Guardado')
@@ -190,7 +216,14 @@ async function removeMember(m) {
   const msg = m.kind === 'staff' ? `¿Eliminar la cuenta de ${m.name}? Ya no podrá entrar.` : `¿Quitar a ${m.name} de este negocio?`
   if (confirm(msg) && (await attempt(() => api.delete(`${base}/members/${m.id}`)))) load()
 }
-const saveTable = (t) => attempt(() => biz.put(`tables/${t.id}`, t))
+const saveTable = (t) => attempt(() => biz.put(`tables/${t.id}`, { name: t.name, area: t.area, seats: t.seats }))
+// estado manual: una mesa fuera de servicio no se puede reservar ni abrir (solo dueño/admin)
+async function setTableService(t, e) {
+  const r = await attempt(() => biz.put(`tables/${t.id}`, { status: e.target.value }), e.target.value === 'free' ? 'Mesa disponible' : 'Mesa fuera de servicio')
+  if (r?.warning) toast(r.warning, 'error', 8000)
+  if (!r) e.target.value = t.out_of_service ? 'out_of_service' : 'free'
+  else t.out_of_service = e.target.value === 'out_of_service'
+}
 async function addTable() {
   if (await attempt(() => biz.post('tables', tf))) { tf.name = ''; load() }
 }
@@ -226,7 +259,7 @@ onMounted(load)
 .team-table .who { min-width: 130px; overflow-wrap: anywhere; }
 .actions-cell { width: 1%; white-space: nowrap; }
 .actions { display: flex; gap: .35rem; justify-content: flex-end; flex-wrap: nowrap; }
-.tables-table { min-width: 380px; }
+.tables-table { min-width: 500px; }
 .tables-table td:nth-child(1) input, .tables-table td:nth-child(2) input { min-width: 100px; }
 .add-tabs { margin: 1rem 0 .7rem; }
 </style>

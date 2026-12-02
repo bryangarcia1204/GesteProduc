@@ -16,3 +16,6 @@ Schedule::command('sanctum:prune-expired --hours=24')->daily();
 if (config('tenancy.backup.enabled')) {
     Schedule::command('gp:backup')->dailyAt('03:30')->withoutOverlapping();
 }
+
+// Reservations not seated within the tolerance become "No llegó" (also done lazily when listing).
+Schedule::command('gp:no-shows')->everyFiveMinutes()->withoutOverlapping();

@@ -11,6 +11,11 @@
       <span class="spacer" />
       <RouterLink class="btn sm primary" :to="{ name: 'debts' }">Revisar</RouterLink>
     </div>
+    <div v-if="suspicious > 0 && biz.can('owner','admin')" class="card alert row">
+      ⚠️ {{ suspicious }} {{ suspicious === 1 ? 'producto preparado y anulado' : 'productos preparados y anulados' }} en 30 días para revisar
+      <span class="spacer" />
+      <RouterLink class="btn sm" :to="{ name: 'debts', hash: '#anulaciones-sospechosas' }">Revisar</RouterLink>
+    </div>
     <div v-if="myDebt > 0" class="card alert row" :class="{ 'alert-danger': myOverdue }">
       <template v-if="myOverdue">⛔ <strong>Tienes deudas vencidas</strong>. Total pendiente: {{ biz.money(myDebt) }}</template>
       <template v-else>⚠️ Tienes deudas pendientes por {{ biz.money(myDebt) }}</template>
@@ -18,7 +23,7 @@
       <RouterLink class="btn sm primary" :to="{ name: 'debts' }">Ver deudas</RouterLink>
     </div>
     <div v-if="staffOwed > 0 && biz.can('owner','admin')" class="card alert row small">
-      ⚠️ El personal debe al negocio {{ biz.money(staffOwed) }} en total.
+      ⚠️ {{ myDebt > 0 ? 'El resto del personal' : 'El personal' }} debe al negocio {{ biz.money(staffOwed) }}{{ myDebt > 0 ? ' (sin contar tu deuda)' : ' en total' }}.
       <span class="spacer" />
       <RouterLink class="btn sm" :to="{ name: 'debts' }">Ver deudas del personal</RouterLink>
     </div>
@@ -66,6 +71,7 @@ const myDebt = ref(0)
 const staffOwed = ref(0)
 const myOverdue = ref(false)
 const pendingFindings = ref(0)
+const suspicious = ref(0)
 const days = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb']
 
 const week = computed(() => (d.value?.last_7_days || []).map((x) => {
@@ -89,8 +95,14 @@ async function loadDebts() {
     myOverdue.value = own.some((x) => x.overdue)
   } catch { /* silent */ }
   if (biz.can('owner', 'admin')) {
-    try { staffOwed.value = Number((await biz.get('debts/summary')).total || 0) } catch { /* silent */ }
+    try {
+      // the viewer's own debt already has its notice above: the business-wide one shows only the others'
+      const s = await biz.get('debts/summary')
+      const ownBalance = Number((s.by_user || []).find((w) => w.user_id === auth.user?.id)?.balance || 0)
+      staffOwed.value = Math.max(0, Math.round((Number(s.total || 0) - ownBalance) * 100) / 100)
+    } catch { /* silent */ }
     try { pendingFindings.value = (await biz.get('shift-findings', { status: 'pending' })).length } catch { /* silent */ }
+    try { suspicious.value = Number((await biz.get('audit/suspicious')).total || 0) } catch { /* silent */ }
   }
 }
 </script>

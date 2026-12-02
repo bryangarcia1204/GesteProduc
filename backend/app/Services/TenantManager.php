@@ -6,7 +6,10 @@ use App\Models\Business;
 use App\Models\Tenant\Category;
 use App\Models\Tenant\DiningTable;
 use App\Models\Tenant\Product;
+use App\Models\Tenant\Recipe;
 use App\Models\User;
+use Illuminate\Database\Connection;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
@@ -43,9 +46,10 @@ class TenantManager
     public const TABLES = [
         'categories', 'dining_tables', 'customers', 'suppliers', 'products',
         'cash_sessions', 'cash_movements', 'orders', 'order_items', 'stock_movements',
-        'customer_payments', 'customer_fund_movements', 'reservations', 'purchases', 'purchase_items',
+        'customer_payments', 'customer_payment_allocations', 'customer_fund_movements', 'reservations', 'purchases', 'purchase_items',
         'wastes', 'staff_debts', 'debt_payments',
         'recipes', 'recipe_items', 'order_item_ingredients', 'shift_findings',
+        'order_events',
     ];
 
     private ?Business $current = null;
@@ -234,19 +238,73 @@ class TenantManager
         $this->current = null;
     }
 
-    /** Removes the old per-business database of a business that was never consolidated. */
-    private function dropLegacy(Business $business): void
+    /**
+     * Removes the old per-business database of a business (by its db_driver / db_name; the caller may
+     * pass a copy taken before db_name was cleared). MySQL/PostgreSQL: DROP DATABASE through the admin
+     * connection, which never points at that database (PostgreSQL connects to the maintenance database
+     * and cannot drop the one it is connected to). Our own connection to it ("legacy") is closed first:
+     * PostgreSQL refuses to drop a database that still has open sessions.
+     */
+    public function dropLegacy(Business $business): void
     {
         if (! $business->db_name) {
             return;
         }
+        $this->assertNotInUse($business);
         if ($business->db_driver === 'sqlite') {
             $path = $this->sqlitePath($business->db_name);
             File::delete([$path, $path.'-wal', $path.'-shm']);
-        } elseif (preg_match('/^[A-Za-z0-9_]+$/', $business->db_name)) {
+
+            return;
+        }
+        $name = $business->db_name;
+        if (! in_array($business->db_driver, ['mysql', 'pgsql'], true)) {
+            throw new RuntimeException('Motor de base de datos no soportado: '.$business->db_driver);
+        }
+        if (! preg_match('/^[A-Za-z0-9_]+$/', $name)) {
+            throw new RuntimeException("Nombre de base de datos inválido: {$name}");
+        }
+        if ($business->db_driver === 'pgsql' && $name === config('tenancy.server.maintenance_db', 'postgres')) {
+            throw new RuntimeException("No se borra la base de mantenimiento de PostgreSQL ({$name}).");
+        }
+        if ($this->connected === $business->db_driver.'|'.$name) { // the tenant connection must not be on it either
+            DB::purge(self::CONNECTION);
+            $this->connected = null;
+        }
+        DB::purge('legacy');
+
+        try {
             $this->adminConnection($business->db_driver)->statement($business->db_driver === 'mysql'
-                ? "DROP DATABASE IF EXISTS `{$business->db_name}`"
-                : "DROP DATABASE IF EXISTS \"{$business->db_name}\"");
+                ? "DROP DATABASE IF EXISTS `{$name}`"
+                : "DROP DATABASE IF EXISTS \"{$name}\"");
+        } catch (QueryException $e) {
+            // 55006: object_in_use (another session is connected to it)
+            if ($business->db_driver === 'pgsql' && (string) $e->getCode() === '55006') {
+                throw new RuntimeException("La BD {$name} tiene conexiones abiertas (pg_stat_activity): ciérralas y repite. ".$e->getMessage(), 0, $e);
+            }
+            throw $e;
+        } finally {
+            DB::purge('tenant_admin');
+        }
+    }
+
+    /**
+     * An old business database is only dropped when nothing else lives in it: not an owner's database
+     * (an old slug like "u3" was named gp_u3, the same as owner #3's database; "owner-3.sqlite" likewise),
+     * not one another business still points to, and not the app's central database.
+     */
+    private function assertNotInUse(Business $business): void
+    {
+        $driver = $business->db_driver;
+        $name = $business->db_name;
+        $central = config('database.connections.'.config('database.default'));
+        $inUse = User::where('db_driver', $driver)->where('db_name', $name)->exists()
+            || Business::where('db_driver', $driver)->where('db_name', $name)
+                ->when($business->getKey(), fn ($q, $id) => $q->whereKeyNot($id))->exists()
+            || ($driver !== 'sqlite' && ($central['driver'] ?? null) === $driver && ($central['database'] ?? null) === $name);
+
+        if ($inUse) {
+            throw new RuntimeException("La BD {$name} ({$driver}) la usa todavía un dueño, otro negocio o la aplicación: no se borra.");
         }
     }
 
@@ -291,7 +349,7 @@ class TenantManager
     }
 
     /** Connection to an old per-business database (only to move its data out). */
-    public function legacyConnection(Business $business): \Illuminate\Database\Connection
+    public function legacyConnection(Business $business): Connection
     {
         Config::set('database.connections.legacy', $this->connectionConfig($business->db_driver, $business->db_name));
         DB::purge('legacy');
@@ -331,6 +389,10 @@ class TenantManager
             }
         }
 
+        if ($usesKitchen) {
+            $this->seedRecipes($type);
+        }
+
         if (in_array('tables', $business->modules, true)) {
             $count = $business->type === 'restaurante' ? 10 : 6;
             for ($n = 1; $n <= $count; $n++) {
@@ -340,6 +402,43 @@ class TenantManager
                     'seats' => $n % 3 === 0 ? 6 : 4,
                 ]);
             }
+        }
+    }
+
+    /**
+     * Sample inputs and recipes (one with a variation) of the demo prepared products. The products
+     * with a recipe take its cost and keep following it (cost_from_recipe).
+     */
+    protected function seedRecipes(array $type): void
+    {
+        $ingredients = [];
+        foreach ($type['demo_ingredients'] ?? [] as [$name, $unit, $cost, $stock, $minStock]) {
+            $ingredients[$name] = Product::create([
+                'name' => $name, 'price' => 0, 'cost' => $cost, 'stock' => $stock, 'min_stock' => $minStock,
+                'track_stock' => true, 'send_to_kitchen' => false, 'is_ingredient' => true, 'unit' => $unit,
+            ]);
+        }
+
+        foreach ($type['demo_recipes'] ?? [] as $productName => [$prepMinutes, $recipes]) {
+            $product = Product::where('name', $productName)->where('send_to_kitchen', true)->first();
+            if (! $product) {
+                continue;
+            }
+            $isDefault = true;
+            foreach ($recipes as $recipeName => $lines) {
+                $recipe = Recipe::create([
+                    'product_id' => $product->id, 'name' => $recipeName, 'is_default' => $isDefault,
+                    'prep_minutes' => $isDefault ? $prepMinutes : null,
+                ]);
+                foreach ($lines as [$ingredientName, $quantity, $unit]) {
+                    if (isset($ingredients[$ingredientName])) {
+                        $recipe->items()->create(['ingredient_id' => $ingredients[$ingredientName]->id, 'quantity' => $quantity, 'unit' => $unit]);
+                    }
+                }
+                $isDefault = false;
+            }
+            $product->forceFill(['cost_from_recipe' => true])->save();
+            app(RecipeCosting::class)->syncProduct($product->id);
         }
     }
 
@@ -353,6 +452,7 @@ class TenantManager
             }
             File::put($path, '');
             @chmod($path, 0640);
+
             return;
         }
 
