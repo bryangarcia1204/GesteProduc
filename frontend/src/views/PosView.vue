@@ -379,8 +379,13 @@ onMounted(async () => {
   jobs.push(biz.has('customers') ? biz.get('customers') : Promise.resolve([]))
   jobs.push(biz.has('tables') ? biz.get('tables') : Promise.resolve([]))
   jobs.push(canPay.value ? biz.get('cash/current') : Promise.resolve({ session: true }))
-  ;[products.value, categories.value, customers.value, tables.value] = await Promise.all(jobs.slice(0, 4))
-  cashOpen.value = !!(await jobs[4]).session
+  // each list loads on its own: a failing one (e.g. tables) must not leave the POS without products
+  const loaded = await Promise.allSettled(jobs)
+  const failed = loaded.filter((r) => r.status === 'rejected')
+  if (failed.length) toast(errorMessage(failed[0].reason), 'error')
+  const value = (i, fallback) => (loaded[i].status === 'fulfilled' ? loaded[i].value : fallback)
+  ;[products.value, categories.value, customers.value, tables.value] = [value(0, []), value(1, []), value(2, []), value(3, [])]
+  cashOpen.value = !!value(4, {}).session
   if (route.query.order) {
     order.value = await biz.get(`orders/${route.query.order}`)
     customerId.value = order.value.customer_id

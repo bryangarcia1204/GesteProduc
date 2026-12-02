@@ -19,15 +19,15 @@ class TableController extends TenantController
      */
     public function index(Request $request)
     {
-        if ($this->business($request)->hasModule('reservations')) {
-            $this->availability->expireNoShows();
-        }
+        $this->availability->expireNoShows();
         $tables = DiningTable::with(['openOrder' => fn ($q) => $q->select('id', 'table_id', 'code', 'total', 'created_at', 'fired_at', 'reservation_id')])
             ->orderBy('area')->orderBy('id')->get();
 
-        $upcoming = Reservation::whereNotNull('table_id')->whereIn('status', ['pending', 'confirmed'])
-            ->whereBetween('reserved_at', [now()->subMinutes(TableAvailability::GRACE_AFTER), now()->endOfDay()])
-            ->orderBy('reserved_at')->get()->groupBy('table_id');
+        $upcoming = $this->availability->enabled()
+            ? Reservation::whereNotNull('table_id')->whereIn('status', ['pending', 'confirmed'])
+                ->whereBetween('reserved_at', [now()->subMinutes(TableAvailability::GRACE_AFTER), now()->endOfDay()])
+                ->orderBy('reserved_at')->get()->groupBy('table_id')
+            : collect();
 
         foreach ($tables as $t) {
             $next = $upcoming->get($t->id)?->first();
@@ -72,7 +72,7 @@ class TableController extends TenantController
             abort_if(Order::where('table_id', $table->id)->where('status', 'open')->exists(), 422,
                 'La mesa tiene una orden abierta: ciérrala o muévela antes de ponerla fuera de servicio.');
             $data['status'] = DiningTable::OUT_OF_SERVICE;
-            $pending = Reservation::where('table_id', $table->id)->whereIn('status', ['pending', 'confirmed'])
+            $pending = ! $this->availability->enabled() ? 0 : Reservation::where('table_id', $table->id)->whereIn('status', ['pending', 'confirmed'])
                 ->where('reserved_at', '>=', now()->subMinutes(TableAvailability::GRACE_AFTER))->count();
             if ($pending) {
                 $warning = "La mesa tiene {$pending} reservación(es) pendiente(s): asígnales otra mesa en Reservaciones.";

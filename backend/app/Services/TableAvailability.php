@@ -27,9 +27,21 @@ class TableAvailability
     /** Minutes ahead in which a reservation is announced as "upcoming". */
     public const ALERT_AHEAD = 60;
 
+    /**
+     * Only businesses with the reservations module have the reservations table (cafeteria and bar have
+     * tables but no reservations): without it no reservation can hold, conflict or expire.
+     */
+    public function enabled(): bool
+    {
+        return (bool) app(TenantManager::class)->current()?->hasModule('reservations');
+    }
+
     /** Marks as "no_show" the live reservations of the current business whose tolerance has passed. */
     public function expireNoShows(?CarbonInterface $at = null): int
     {
+        if (! $this->enabled()) {
+            return 0;
+        }
         $at ??= now();
 
         return Reservation::whereIn('status', ['pending', 'confirmed'])
@@ -52,6 +64,9 @@ class TableAvailability
     /** The pending / confirmed reservation that is holding the table right now, if any. */
     public function blocking(int $tableId, ?CarbonInterface $at = null): ?Reservation
     {
+        if (! $this->enabled()) {
+            return null;
+        }
         $at ??= now();
 
         return Reservation::where('table_id', $tableId)->whereIn('status', ['pending', 'confirmed'])
@@ -62,6 +77,9 @@ class TableAvailability
     /** Another live reservation of the table too close to this time. */
     public function conflict(int $tableId, CarbonInterface $start, ?int $exceptId = null): ?Reservation
     {
+        if (! $this->enabled()) {
+            return null;
+        }
         $q = Reservation::where('table_id', $tableId)->whereIn('status', ['pending', 'confirmed', 'seated'])
             ->whereBetween('reserved_at', [$start->copy()->subMinutes(self::DURATION - 1), $start->copy()->addMinutes(self::DURATION - 1)]);
         if ($exceptId) {

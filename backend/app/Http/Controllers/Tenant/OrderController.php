@@ -468,6 +468,9 @@ class OrderController extends TenantController
     private function seatOrHold(int $tableId, ?int $reservationId, bool $force): ?Reservation
     {
         if ($reservationId) {
+            if (! $this->availability->enabled()) {
+                throw ValidationException::withMessages(['reservation_id' => 'Este negocio no tiene reservaciones.']);
+            }
             $r = Reservation::lockForUpdate()->findOrFail($reservationId);
             if (! in_array($r->status, ['pending', 'confirmed'], true) || ($r->table_id && (int) $r->table_id !== $tableId)) {
                 throw ValidationException::withMessages(['reservation_id' => 'Esa reservación no se puede sentar en esta mesa.']);
