@@ -79,7 +79,7 @@ onBeforeUnmount(() => clearInterval(timer))
 </script>
 
 <style scoped>
-.board { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: .8rem; align-items: start; }
+.board { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 270px), 1fr)); gap: .8rem; align-items: start; }
 .ticket { border-top: 5px solid var(--accent); }
 .ticket.late { border-top-color: var(--danger); }
 .head { margin-bottom: .5rem; }

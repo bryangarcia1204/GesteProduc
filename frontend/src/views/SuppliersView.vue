@@ -66,7 +66,7 @@
           <label class="field">Proveedor<select v-model="pForm.supplier_id"><option :value="null">—</option><option v-for="s in suppliers" :key="s.id" :value="s.id">{{ s.name }}</option></select></label>
           <label class="field">Referencia / factura<input v-model="pForm.reference" /></label>
         </div>
-        <table class="table">
+        <div class="table-wrap"><table class="table" style="min-width: 560px">
           <thead><tr><th>Producto</th><th class="num">Cantidad</th><th class="num">Costo unit.</th><th class="num">Subtotal</th><th></th></tr></thead>
           <tbody>
             <tr v-for="(it, i) in pForm.items" :key="i">
@@ -82,7 +82,7 @@
               <td><button type="button" class="btn sm danger" @click="pForm.items.splice(i, 1)">✕</button></td>
             </tr>
           </tbody>
-        </table>
+        </table></div>
         <div class="row">
           <button type="button" class="btn sm" @click="pForm.items.push({ product_id: null, quantity: 1, cost: 0 })">＋ Agregar producto</button>
           <label class="check"><input v-model="pForm.update_cost" type="checkbox" /> Actualizar costo de los productos</label>

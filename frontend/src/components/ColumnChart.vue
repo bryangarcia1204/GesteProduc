@@ -26,10 +26,10 @@
         <span v-for="(d, i) in data" :key="i" class="small muted">{{ i % labelEvery === 0 ? d.short ?? d.label : '' }}</span>
       </div>
     </div>
-    <table v-else class="table small">
+    <div v-else class="table-wrap"><table class="table small">
       <thead><tr><th>{{ labelHeader }}</th><th class="num">Valor</th></tr></thead>
       <tbody><tr v-for="(d, i) in data" :key="i"><td>{{ d.label }}</td><td class="num">{{ format(d.value) }}</td></tr></tbody>
-    </table>
+    </table></div>
   </div>
 </template>
 

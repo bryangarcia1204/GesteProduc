@@ -85,13 +85,13 @@ onBeforeUnmount(() => clearInterval(timer))
 
 <style scoped>
 .area { margin-top: .8rem; }
-.tables { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: .6rem; }
+.tables { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 120px), 1fr)); gap: .6rem; }
 .table-btn { display: flex; flex-direction: column; gap: .2rem; align-items: flex-start; padding: .8rem; border-radius: 12px; border: 2px solid #bbf7d0; background: #f0fdf4; cursor: pointer; font: inherit; text-align: left; min-height: 96px; }
 .table-btn.busy { border-color: color-mix(in srgb, var(--accent) 60%, white); background: color-mix(in srgb, var(--accent) 10%, white); }
 .table-btn.reserved { border-color: #fde68a; background: #fffbeb; }
 .table-btn:hover { filter: brightness(.97); }
 .amount { font-weight: 700; font-variant-numeric: tabular-nums; }
-.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: .7rem; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); gap: .7rem; }
 .ocard { text-decoration: none; display: flex; flex-direction: column; gap: .4rem; }
 .oname { font-weight: 600; font-size: 1.05rem; }
 </style>

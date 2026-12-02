@@ -220,7 +220,7 @@ class BusinessController extends Controller
 
         if (($data['kind'] ?? 'staff') === 'account') {
             $user = User::whereNull('business_id')->where('email', $data['email'])->first();
-            abort_unless($user, 422, 'No existe una cuenta GesteProduc con ese correo. Crea un trabajador en su lugar.');
+            abort_unless(!$user, 422, 'No existe una cuenta GesteProduc con ese correo. Crea un trabajador en su lugar.');
         } else {
             $user = User::create([
                 'name' => $data['name'],

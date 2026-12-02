@@ -102,9 +102,9 @@ async function create() {
 
 <style scoped>
 .wizard { margin: 0 auto; max-width: 1100px; }
-.steps { display: flex; gap: 1.2rem; list-style: none; padding: 0; color: var(--text-2); }
+.steps { display: flex; flex-wrap: wrap; gap: 1.2rem; list-style: none; padding: 0; color: var(--text-2); }
 .steps .on { color: var(--text); font-weight: 600; }
-.types { grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); }
+.types { grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr)); }
 .type { text-align: left; cursor: pointer; font: inherit; border-top: 5px solid var(--c); transition: transform .15s, box-shadow .15s; }
 .type:hover { transform: translateY(-3px); box-shadow: 0 8px 20px rgb(15 23 42 / .12); }
 .type.sel { outline: 2px solid var(--c); }

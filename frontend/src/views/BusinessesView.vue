@@ -119,7 +119,7 @@ async function logout() {
 .brand { font-size: 1.1rem; }
 .page { margin: 0 auto; }
 .sub { margin: 0; }
-.list { grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); }
+.list { grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); }
 .biz { display: flex; flex-direction: column; gap: .9rem; border-top: 5px solid var(--c); }
 .head { flex-wrap: nowrap; align-items: flex-start; }
 .title { flex: 1; min-width: 0; }

@@ -329,10 +329,10 @@ async function confirmPay() {
 </script>
 
 <style scoped>
-.pos { display: grid; grid-template-columns: 1fr 400px; gap: 1rem; padding: 1rem; height: 100vh; }
+.pos { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 1rem; padding: 1rem; height: 100vh; }
 .catalog { display: flex; flex-direction: column; gap: .7rem; min-height: 0; }
 .search input { font-size: 1.05rem; padding: .7rem .9rem; }
-.products { flex: 1; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: .6rem; align-content: start; padding-bottom: 1rem; }
+.products { flex: 1; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr)); gap: .6rem; align-content: start; padding-bottom: 1rem; }
 .prod { display: flex; flex-direction: column; justify-content: space-between; gap: .5rem; min-height: 88px; padding: .7rem; text-align: left; font: inherit; background: #fff; border: 1px solid var(--border); border-top: 4px solid var(--c); border-radius: 10px; cursor: pointer; transition: transform .1s; }
 .prod:hover:not(:disabled) { transform: translateY(-2px); box-shadow: var(--shadow); }
 .prod:active:not(:disabled) { transform: scale(.97); }
@@ -342,7 +342,7 @@ async function confirmPay() {
 .ticket { display: flex; flex-direction: column; min-height: 0; }
 .meta { margin-bottom: .6rem; }
 .lines { flex: 1; overflow-y: auto; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); padding: .3rem 0; }
-.line { display: grid; grid-template-columns: 1fr auto 80px; gap: .5rem; align-items: center; padding: .45rem 0; border-bottom: 1px dashed var(--border); }
+.line { display: grid; grid-template-columns: minmax(0, 1fr) auto 80px; gap: .5rem; align-items: center; padding: .45rem 0; border-bottom: 1px dashed var(--border); }
 .line.new { background: #f0f9ff; margin: 0 -.5rem; padding: .45rem .5rem; }
 .lname { font-size: .92rem; }
 .note { margin-top: .3rem; padding: .25rem .4rem; font-size: .8rem; }
@@ -357,5 +357,5 @@ async function confirmPay() {
 .methods { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: .4rem; }
 .quick { margin-top: .6rem; }
 .change { margin-top: .8rem; font-size: 1.2rem; text-align: center; }
-@media (max-width: 1000px) { .pos { grid-template-columns: 1fr; height: auto; } .ticket { min-height: 420px; } }
+@media (max-width: 1000px) { .pos { grid-template-columns: minmax(0, 1fr); height: auto; } .ticket { min-height: 420px; } }
 </style>

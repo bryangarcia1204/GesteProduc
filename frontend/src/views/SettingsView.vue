@@ -35,6 +35,7 @@
           </template>
           <template v-else>
             <strong>Falta verificar {{ biz.current.domain.name }}.</strong> En el panel de tu proveedor de dominio crea estos registros DNS:
+            <div class="table-wrap dns-wrap">
             <table class="table small">
               <thead><tr><th>Tipo</th><th>Nombre</th><th>Valor</th></tr></thead>
               <tbody>
@@ -43,6 +44,7 @@
                 <tr><td>CNAME</td><td><code>www.{{ biz.current.domain.name }}</code></td><td><code>{{ biz.current.domain.cname_target }}</code></td></tr>
               </tbody>
             </table>
+            </div>
             <p class="small muted">El TXT demuestra que el dominio es tuyo; mientras no se verifique, el dominio no muestra tu negocio. Los cambios de DNS pueden tardar unas horas.</p>
             <button class="btn primary" :disabled="verifying" @click="verifyDomain">{{ verifying ? 'Comprobando…' : 'Verificar ahora' }}</button>
           </template>
@@ -52,29 +54,32 @@
       <div class="card team">
         <h2>Equipo</h2>
         <p class="small muted">Las cuentas de trabajador solo sirven en este negocio y entran por su dirección; no pueden crear negocios ni ver otros.</p>
-        <table class="table small"><tbody>
+        <div class="table-wrap">
+        <table class="table small team-table"><tbody>
           <tr v-for="m in members" :key="m.id">
-            <td>
+            <td class="who">
               <strong>{{ m.name }}</strong>
               <div class="muted">{{ m.kind === 'staff' ? `usuario: ${m.username}` : m.email }}</div>
             </td>
-            <td><span class="badge" :class="m.kind === 'staff' ? '' : 'info'">{{ m.kind === 'staff' ? 'Trabajador' : 'Cuenta GesteProduc' }}</span></td>
+            <td class="nowrap"><span class="badge" :class="m.kind === 'staff' ? '' : 'info'">{{ m.kind === 'staff' ? 'Trabajador' : 'Cuenta GesteProduc' }}</span></td>
             <td>
               <span v-if="m.role === 'owner'" class="badge ok">{{ ROLES.owner }}</span>
               <select v-else v-model="m.role" class="role" @change="updateMember(m, { role: m.role })">
                 <option v-for="r in roleOptions" :key="r" :value="r">{{ roleLabel(r) }}</option>
               </select>
             </td>
-            <td class="num nowrap">
-              <button v-if="m.kind === 'staff'" class="btn sm" title="Cambiar contraseña" @click="resetPassword(m)">🔑</button>
-              <button v-if="m.role !== 'owner'" class="btn sm danger" @click="removeMember(m)">Quitar</button>
+            <td class="actions-cell">
+              <div class="actions">
+                <button v-if="m.kind === 'staff'" class="btn sm" title="Cambiar contraseña" @click="resetPassword(m)">🔑</button>
+                <button v-if="m.role !== 'owner'" class="btn sm danger" @click="removeMember(m)">Quitar</button>
+              </div>
             </td>
           </tr>
         </tbody></table>
-
+        </div>
         <div class="tabs add-tabs">
           <button class="tab" :class="{ active: mf.kind === 'staff' }" @click="mf.kind = 'staff'">Nuevo trabajador</button>
-          <button class="tab" :class="{ active: mf.kind === 'account' }" @click="mf.kind = 'account'">Socio con cuenta GesteProduc</button>
+          <button class="tab" :class="{ active: mf.kind === 'account' }" @click="mf.kind = 'account'">Socio</button>
         </div>
         <form class="form-grid" @submit.prevent="addMember">
           <template v-if="mf.kind === 'staff'">
@@ -94,7 +99,8 @@
 
       <div v-if="biz.has('tables')" class="card">
         <h2>Mesas</h2>
-        <table class="table small">
+        <div class="table-wrap">
+        <table class="table small tables-table">
           <thead><tr><th>Nombre</th><th>Área</th><th class="num">Puestos</th><th></th></tr></thead>
           <tbody>
             <tr v-for="t in tables" :key="t.id">
@@ -105,6 +111,7 @@
             </tr>
           </tbody>
         </table>
+        </div>
         <form class="row" style="margin-top: .8rem" @submit.prevent="addTable">
           <input v-model="tf.name" placeholder="Mesa 11" required style="flex: 2" />
           <input v-model="tf.area" placeholder="Área" style="flex: 2" />
@@ -208,11 +215,18 @@ onMounted(load)
 .domain p { margin: 0; }
 .dns { margin-top: 1rem; padding: .8rem; border-radius: 8px; background: #fef3c7; font-size: .9rem; }
 .dns.ok { background: #dcfce7; }
-.dns .table { margin: .6rem 0; background: #fff; border-radius: 6px; }
+.dns-wrap { margin: .6rem 0; background: #fff; border-radius: 6px; }
+.dns .table { min-width: 420px; }
 .dns code { word-break: break-all; }
 .dns p { margin: 0 0 .6rem; }
 .sel { user-select: all; }
 .role { padding: .25rem .4rem; width: auto; }
 .nowrap { white-space: nowrap; }
+.team-table { min-width: 460px; }
+.team-table .who { min-width: 130px; overflow-wrap: anywhere; }
+.actions-cell { width: 1%; white-space: nowrap; }
+.actions { display: flex; gap: .35rem; justify-content: flex-end; flex-wrap: nowrap; }
+.tables-table { min-width: 380px; }
+.tables-table td:nth-child(1) input, .tables-table td:nth-child(2) input { min-width: 100px; }
 .add-tabs { margin: 1rem 0 .7rem; }
 </style>

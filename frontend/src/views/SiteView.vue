@@ -208,7 +208,7 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', warn))
 </script>
 
 <style scoped>
-.designer { display: grid; grid-template-columns: minmax(330px, 420px) 1fr; height: 100vh; }
+.designer { display: grid; grid-template-columns: minmax(min(100%, 330px), 420px) minmax(0, 1fr); height: 100vh; }
 .panel { overflow-y: auto; padding: 1.2rem; background: var(--surface); border-right: 1px solid var(--border); display: flex; flex-direction: column; gap: 1rem; }
 .panel-head h1 { margin-bottom: .3rem; }
 .panel-head .row { margin-top: .6rem; }
@@ -237,7 +237,7 @@ input[type=color] { height: 38px; padding: 2px; }
 .hidden-note { position: sticky; top: 0; z-index: 10; background: #fef3c7; color: #92400e; text-align: center; font-size: .8rem; padding: .3rem; }
 
 @media (max-width: 1000px) {
-  .designer { grid-template-columns: 1fr; height: auto; }
+  .designer { grid-template-columns: minmax(0, 1fr); height: auto; }
   .panel { border-right: 0; }
   .preview-wrap { min-height: 80vh; }
 }

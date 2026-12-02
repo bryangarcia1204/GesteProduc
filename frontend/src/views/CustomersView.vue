@@ -68,16 +68,16 @@
       <div v-if="detail" class="grid grid-2">
         <div>
           <h3>Compras recientes</h3>
-          <table class="table small"><tbody>
+          <div class="table-wrap"><table class="table small"><tbody>
             <tr v-for="o in detail.orders" :key="o.id"><td>#{{ o.code }}</td><td>{{ new Date(o.paid_at).toLocaleDateString('es') }}</td><td><span class="badge">{{ PAY_METHODS[o.payment_method] }}</span></td><td class="num">{{ biz.money(o.total) }}</td></tr>
-          </tbody></table>
+          </tbody></table></div>
           <div v-if="!detail.orders.length" class="empty small">Sin compras</div>
         </div>
         <div>
           <h3>Abonos</h3>
-          <table class="table small"><tbody>
+          <div class="table-wrap"><table class="table small"><tbody>
             <tr v-for="p in detail.payments" :key="p.id"><td>{{ new Date(p.created_at).toLocaleDateString('es') }}</td><td>{{ PAY_METHODS[p.method] }}</td><td class="num">{{ biz.money(p.amount) }}</td></tr>
-          </tbody></table>
+          </tbody></table></div>
           <div v-if="!detail.payments.length" class="empty small">Sin abonos</div>
         </div>
       </div>

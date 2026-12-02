@@ -35,12 +35,12 @@
             </div>
             <button class="btn">Registrar</button>
           </form>
-          <table v-if="s.movements.length" class="table small" style="margin-top: 1rem"><tbody>
+          <div v-if="s.movements.length" class="table-wrap" style="margin-top: 1rem"><table class="table small"><tbody>
             <tr v-for="m in s.movements" :key="m.id">
               <td>{{ fmt(m.created_at) }}</td><td>{{ m.reason }}</td>
               <td class="num" :style="{ color: m.type === 'in' ? 'var(--ok)' : 'var(--danger)' }">{{ m.type === 'in' ? '+' : '−' }}{{ biz.money(m.amount) }}</td>
             </tr>
-          </tbody></table>
+          </tbody></table></div>
         </div>
         <div class="card">
           <h2>Cerrar caja (arqueo)</h2>
