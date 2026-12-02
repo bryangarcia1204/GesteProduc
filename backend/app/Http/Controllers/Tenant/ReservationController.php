@@ -49,7 +49,7 @@ class ReservationController extends TenantController
             'phone' => 'nullable|string|max:40',
             'people' => 'nullable|integer|min:1|max:500',
             'reserved_at' => "$req|date",
-            'table_id' => 'nullable|integer|exists:tenant.dining_tables,id',
+            'table_id' => ['nullable', 'integer', $this->exists('dining_tables')],
             'status' => ['nullable', Rule::in(['pending', 'confirmed', 'seated', 'cancelled', 'no_show'])],
             'notes' => 'nullable|string|max:500',
         ]);

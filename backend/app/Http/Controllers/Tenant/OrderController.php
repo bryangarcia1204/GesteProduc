@@ -99,7 +99,7 @@ class OrderController extends TenantController
             'notes' => $data['notes'] ?? null,
             'user_id' => $request->user()->id,
         ]);
-        $order->update(['code' => str_pad((string) $order->id, 5, '0', STR_PAD_LEFT)]);
+        $order->update(['code' => str_pad((string) $this->nextOrderNumber(), 5, '0', STR_PAD_LEFT)]);
 
         $this->addItemsTo($order, $data['items'] ?? [], $business);
 

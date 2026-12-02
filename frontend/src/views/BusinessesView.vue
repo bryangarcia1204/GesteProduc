@@ -18,7 +18,7 @@
 
       <div v-if="loading" class="empty">Cargando…</div>
       <div v-else-if="!list.length" class="card empty">
-        <p>Aún no tienes negocios. Crea el primero y elige el tipo de servicio: se generará su propia base de datos, su sistema a la medida y su página pública.</p>
+        <p>Aún no tienes negocios. Crea el primero y elige el tipo de servicio: se instalarán en tu base de datos sus tablas, su sistema a la medida y su página pública.</p>
         <RouterLink class="btn primary" to="/nuevo">Crear mi negocio</RouterLink>
       </div>
 

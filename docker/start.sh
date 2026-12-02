@@ -31,7 +31,8 @@ until php artisan migrate --force; do
   [ "$tries" -ge 20 ] && { echo "✘ No se pudo conectar a la base de datos"; exit 1; }
   echo "… esperando a la base de datos ($tries/20)"; sleep 3
 done
-php artisan tenants:migrate || echo "⚠ Algún negocio no se pudo migrar (ver arriba)"
+php artisan gp:consolidate || echo "⚠ Algún negocio no se pudo pasar a la BD de su dueño (ver arriba)"
+php artisan tenants:migrate || echo "⚠ Alguna BD no se pudo migrar (ver arriba)"
 
 # Tareas programadas (borrar sesiones caducadas, respaldos si están activados)
 php artisan schedule:work >/dev/null 2>&1 &

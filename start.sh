@@ -7,7 +7,8 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$DIR/backend"
 [ -f database/database.sqlite ] || touch database/database.sqlite
 php artisan migrate --force          # BD central
-php artisan tenants:migrate || true  # BD de cada negocio (nuevas columnas/tablas)
+php artisan gp:consolidate || true   # pasa las BD antiguas (una por negocio) a la BD de cada dueño
+php artisan tenants:migrate || true  # BD de cada dueño (nuevas columnas/tablas)
 
 # 4 workers: el servidor embebido de PHP con 1 solo worker se bloquea con varias pestañas abiertas
 PHP_CLI_SERVER_WORKERS=4 php artisan serve --port=8010 --no-reload &

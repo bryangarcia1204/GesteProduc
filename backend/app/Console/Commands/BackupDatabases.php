@@ -2,7 +2,7 @@
 
 namespace App\Console\Commands;
 
-use App\Models\Business;
+use App\Models\User;
 use App\Services\TenantManager;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
@@ -11,7 +11,7 @@ use Symfony\Component\Process\Process;
 use Throwable;
 
 /**
- * Consistent copy of the central database and of every business database.
+ * Consistent copy of the central database and of every owner's database.
  *
  *  - SQLite: VACUUM INTO (safe while the app is running).
  *  - MySQL / PostgreSQL: mysqldump / pg_dump, if installed on the server.
@@ -23,7 +23,7 @@ class BackupDatabases extends Command
 {
     protected $signature = 'gp:backup {--keep= : Copias a conservar}';
 
-    protected $description = 'Respalda la base de datos central y la de cada negocio';
+    protected $description = 'Respalda la base de datos central y la de cada dueño';
 
     public function handle(TenantManager $tenants): int
     {
@@ -41,15 +41,15 @@ class BackupDatabases extends Command
             $this->error('✘ central: '.$e->getMessage());
         }
 
-        // businesses
-        foreach (Business::where('status', 'active')->get() as $business) {
+        // one database per owner (it holds all of that owner's businesses)
+        foreach (User::whereNotNull('db_name')->get() as $owner) {
             try {
-                $tenants->connect($business);
-                $this->dump('tenant', config('database.connections.tenant'), $dir.'/tenants/'.$business->slug);
-                $this->line("✔ {$business->slug}");
+                $tenants->connectOwner($owner);
+                $this->dump('tenant', config('database.connections.tenant'), $dir.'/tenants/owner-'.$owner->id);
+                $this->line("✔ dueño #{$owner->id}");
             } catch (Throwable $e) {
                 $failed++;
-                $this->error("✘ {$business->slug}: ".$e->getMessage());
+                $this->error("✘ dueño #{$owner->id}: ".$e->getMessage());
             }
         }
 

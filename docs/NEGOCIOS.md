@@ -19,7 +19,7 @@ GesteProduc tiene **dos tipos de dirección** y **dos tipos de cuenta**.
 
 ### Cuenta GesteProduc (dueño)
 - Se crea en `/registro` con nombre, correo y contraseña. No hace falta trabajar en ningún negocio.
-- Con ella puedes **crear todos los negocios que quieras**, cada uno con su propia base de datos.
+- Con ella puedes **crear todos los negocios que quieras**; todos viven en tu propia base de datos, separados por negocio.
 - Desde “Mis negocios” ves, de todos tus negocios: ventas de hoy, avisos, la dirección de
   cada uno, y botones para **Administrar**, **Diseñar página** y **Ver página**.
 
@@ -232,7 +232,7 @@ están protegidos con el middleware `platform`: las cuentas de trabajador recibe
 - **BD central** — `businesses.port`, `businesses.custom_domain`; `users.business_id`
   (null = cuenta GesteProduc, con valor = trabajador de ese negocio), `users.username`
   (único por negocio). El correo es opcional para trabajadores.
-- **BD de cada negocio** — `products.description`, `products.image_url`; el diseño de la
+- **BD de cada dueño** (todas las tablas llevan `business_id`) — `products.description`, `products.image_url`; el diseño de la
   página se guarda como JSON en `settings` (clave `site`). Valores por defecto por tipo en
   `config/business_types.php` (`site`) y en `App\Services\PublicSite`.
 
@@ -251,12 +251,12 @@ al arrancar Vite, y al `/etc/hosts` del equipo.
 ```bash
 ./start.sh
 ```
-Aplica migraciones centrales y de cada negocio (`php artisan tenants:migrate`), arranca la API (8010),
+Aplica migraciones centrales y de cada dueño (`php artisan tenants:migrate`, y `php artisan gp:consolidate` para pasar BD antiguas por negocio), arranca la API (8010),
 `frontend/portals.mjs` (un puerto por negocio, se actualiza solo cada 10 s) y Vite (5173, accesible desde la red local).
 Los subdominios `*.localhost` funcionan sin configurar nada en Chrome, Edge y Firefox.
 
 ### Producción (Railway)
 Guía paso a paso: **[DESPLIEGUE-RAILWAY.md](DESPLIEGUE-RAILWAY.md)**. Un solo contenedor (`Dockerfile` en la raíz)
-sirve la API y el frontend en la misma dirección; cada negocio queda en `/n/{slug}`; las BD de los negocios
+sirve la API y el frontend en la misma dirección; cada negocio queda en `/n/{slug}`; las BD de los dueños
 se crean en el PostgreSQL de Railway (o en archivos SQLite dentro de un volumen). Al arrancar, el contenedor
-aplica las migraciones de la BD central y de cada negocio.
+aplica las migraciones de la BD central y de cada dueño, y pasa a la BD del dueño las BD antiguas por negocio.

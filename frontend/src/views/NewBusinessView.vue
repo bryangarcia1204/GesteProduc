@@ -11,7 +11,7 @@
     </ol>
 
     <section v-if="step === 1">
-      <p class="muted">Elige qué tipo de negocio vas a administrar. Cada tipo despliega su propia base de datos con los módulos que necesita.</p>
+      <p class="muted">Elige qué tipo de negocio vas a administrar. Cada tipo instala en tu base de datos solo los módulos que necesita.</p>
       <div class="grid types">
         <button v-for="t in types" :key="t.key" class="card type" :class="{ sel: form.type === t.key }"
                 :style="{ '--c': t.color }" @click="form.type = t.key; step = 2">
@@ -76,7 +76,7 @@ const form = reactive({ type: '', name: '', currency: 'USD', demo_data: true })
 const selected = computed(() => types.value.find((t) => t.key === form.type))
 const logLines = computed(() => [
   'Registrando negocio',
-  'Creando base de datos dedicada',
+  'Preparando tu base de datos',
   `Instalando módulos: ${(selected.value?.modules || []).map((m) => MODULE_LABELS[m] || m).join(', ')}`,
   form.demo_data ? 'Cargando datos de ejemplo' : 'Configurando ajustes iniciales',
   'Listo',

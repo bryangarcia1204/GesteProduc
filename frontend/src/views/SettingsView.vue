@@ -8,7 +8,7 @@
           <label class="field">Nombre<input v-model="bf.name" required /></label>
           <label class="field">Moneda<input v-model="bf.currency" maxlength="8" required /></label>
           <div class="small muted">
-            Tipo: <strong>{{ biz.current.type_info.label }}</strong> · Base de datos dedicada: <strong>{{ biz.current.db_driver }}</strong><br />
+            Tipo: <strong>{{ biz.current.type_info.label }}</strong> · Base de datos del dueño: <strong>{{ biz.current.db_driver }}</strong><br />
             Módulos: {{ biz.current.modules.map((m) => MODULE_LABELS[m] || m).join(', ') }}
           </div>
           <button class="btn primary">Guardar</button>
@@ -122,7 +122,7 @@
 
       <div v-if="biz.current.role === 'owner'" class="card danger-zone">
         <h2>Zona peligrosa</h2>
-        <p class="small muted">Eliminar el negocio borra su base de datos dedicada con todas las ventas, productos e historial. No se puede deshacer.</p>
+        <p class="small muted">Eliminar el negocio borra todas sus ventas, productos e historial de la base de datos del dueño (los demás negocios no se tocan). No se puede deshacer.</p>
         <button class="btn danger solid" @click="destroy">Eliminar negocio</button>
       </div>
     </div>

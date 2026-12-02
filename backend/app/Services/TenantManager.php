@@ -6,41 +6,86 @@ use App\Models\Business;
 use App\Models\Tenant\Category;
 use App\Models\Tenant\DiningTable;
 use App\Models\Tenant\Product;
+use App\Models\User;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Schema;
+use LogicException;
 use RuntimeException;
 
 /**
- * Creates, connects to and removes the dedicated database of each business.
+ * Creates, connects to and removes the database of each OWNER account.
+ *
+ * Every GesteProduc account that creates businesses gets ONE database; all of
+ * its businesses live inside it and are told apart by the business_id column
+ * (see TenantModel, which filters every query by the business in use). Partners
+ * of a business connect to the owner's database but, because of that filter,
+ * only ever see the rows of the business they belong to.
  *
  * Driver is chosen by TENANT_DB_DRIVER (sqlite | mysql | pgsql).
- *  - sqlite: one file per business in storage/app/tenants/{slug}.sqlite
- *    (db_name keeps only the file name, so the project can be moved).
- *  - mysql/pgsql: one database per business named {prefix}{slug}. It is
- *    created and dropped with the TENANT_DB_* credentials (CREATE DATABASE
- *    privilege) and used day to day with TENANT_DB_APP_* (no such privilege),
- *    falling back to TENANT_DB_* if those are not set.
+ *  - sqlite: one file per owner in storage/app/tenants/owner-{id}.sqlite
+ *    (users.db_name keeps only the file name, so the project can be moved).
+ *  - mysql/pgsql: one database per owner named {prefix}u{id}. It is created
+ *    and dropped with the TENANT_DB_* credentials (CREATE DATABASE privilege)
+ *    and used day to day with TENANT_DB_APP_* (no such privilege), falling
+ *    back to TENANT_DB_* if those are not set.
  */
 class TenantManager
 {
     public const CONNECTION = 'tenant';
 
-    public function databaseNameFor(string $slug, string $driver): string
+    /**
+     * Tables that hold business data, parents first. Every one has business_id.
+     * Used to purge a business and to move legacy per-business databases.
+     */
+    public const TABLES = [
+        'categories', 'dining_tables', 'customers', 'suppliers', 'products',
+        'cash_sessions', 'cash_movements', 'orders', 'order_items', 'stock_movements',
+        'customer_payments', 'reservations', 'purchases', 'purchase_items',
+    ];
+
+    private ?Business $current = null;
+
+    private ?string $connected = null;
+
+    /** The business the current request works on (set by connect()). */
+    public function current(): ?Business
+    {
+        return $this->current;
+    }
+
+    /** Fails closed: a query without a business in use must never reach the data. */
+    public function currentId(): int
+    {
+        if (! $this->current) {
+            throw new LogicException('No hay un negocio activo: se rechaza la consulta para no mezclar datos.');
+        }
+
+        return (int) $this->current->id;
+    }
+
+    /** Query builder over the settings of the current business. */
+    public function settings()
+    {
+        return DB::connection(self::CONNECTION)->table('settings')->where('business_id', $this->currentId());
+    }
+
+    public function databaseNameFor(int $ownerId, string $driver): string
     {
         if ($driver === 'sqlite') {
-            return $slug.'.sqlite';
+            return 'owner-'.$ownerId.'.sqlite';
         }
 
         // MySQL allows 64 characters, PostgreSQL 63
-        return substr(config('tenancy.prefix').str_replace('-', '_', $slug), 0, 63);
+        return substr(config('tenancy.prefix').'u'.$ownerId, 0, 63);
     }
 
-    /** Absolute path of a SQLite business database (old rows may hold one already). */
+    /** Absolute path of a SQLite database. */
     public function sqlitePath(string $dbName): string
     {
-        $dir = storage_path('app/tenants');
+        $dir = config('tenancy.sqlite_path') ?: storage_path('app/tenants');
         $file = basename($dbName);
         if (! preg_match('/^[a-z0-9_-]+\.sqlite$/i', $file)) {
             throw new RuntimeException('Nombre de base de datos inválido.');
@@ -49,28 +94,72 @@ class TenantManager
         return $dir.DIRECTORY_SEPARATOR.$file;
     }
 
-    /** Point the "tenant" connection at the given business database. */
-    public function connect(Business $business): void
+    /** Point the "tenant" connection at the owner's database and work on this business. */
+    public function connect(Business $business, bool $allowLegacy = false): void
     {
-        $config = $this->connectionConfig($business->db_driver, $business->db_name);
+        // its data is still in the old per-business database: serving it from the owner's
+        // database would show an empty business (run php artisan gp:consolidate)
+        abort_if($business->db_name && ! $allowLegacy, 503, 'Este negocio está pendiente de migración a la nueva base de datos. Inténtalo en unos minutos.');
 
+        $owner = $business->owner;
+        if (! $owner || ! $owner->db_name) {
+            throw new RuntimeException('El dueño del negocio no tiene base de datos.');
+        }
+
+        $this->connectOwner($owner);
+        $this->current = $business;
+    }
+
+    /** Connects to an owner's database without choosing a business (maintenance only). */
+    public function connectOwner(User $owner): void
+    {
+        $this->current = null; // no business chosen until connect()
+        $key = $owner->db_driver.'|'.$owner->db_name;
+        if ($this->connected === $key) {
+            return;
+        }
+
+        $config = $this->connectionConfig($owner->db_driver, $owner->db_name);
         DB::purge(self::CONNECTION);
         Config::set('database.connections.'.self::CONNECTION, $config);
         DB::reconnect(self::CONNECTION);
+
+        $this->connected = $key;
     }
 
-    /** Create the database, migrate the modules of its type and seed demo data. */
+    /** Creates the owner's database the first time (returns true if it was created). */
+    public function ensureOwnerDatabase(User $owner): bool
+    {
+        if ($owner->db_name) {
+            return false;
+        }
+
+        $driver = config('tenancy.driver');
+        $name = $this->databaseNameFor($owner->id, $driver);
+
+        // an empty leftover file (a creation that died before saving users.db_name) is adopted
+        $leftover = $driver === 'sqlite' && File::exists($this->sqlitePath($name)) && File::size($this->sqlitePath($name)) === 0;
+        if (! $leftover) {
+            $this->createDatabase($driver, $name);
+        }
+        $owner->forceFill(['db_driver' => $driver, 'db_name' => $name])->save();
+
+        return true;
+    }
+
+    /** Create the owner's database if needed, migrate the modules and seed demo data. */
     public function provision(Business $business, bool $withDemoData = true): void
     {
-        $this->createDatabase($business->db_driver, $business->db_name);
+        $owner = $business->owner;
+        $this->ensureOwnerDatabase($owner);
+
+        $this->migrate($owner);
         $this->connect($business);
 
-        $this->migrate($business, false);
-
-        DB::connection(self::CONNECTION)->table('settings')->insert([
-            ['key' => 'business_name', 'value' => $business->name],
-            ['key' => 'business_type', 'value' => $business->type],
-            ['key' => 'currency', 'value' => $business->currency],
+        $this->settings()->insert([
+            ['business_id' => $business->id, 'key' => 'business_name', 'value' => $business->name],
+            ['business_id' => $business->id, 'key' => 'business_type', 'value' => $business->type],
+            ['business_id' => $business->id, 'key' => 'currency', 'value' => $business->currency],
         ]);
 
         if ($withDemoData) {
@@ -78,15 +167,22 @@ class TenantManager
         }
     }
 
-    /** Runs the pending migrations of core + the business' modules. */
-    public function migrate(Business $business, bool $connect = true): void
+    /**
+     * Runs the pending migrations on the owner's database: core + the modules of
+     * every business the owner has (the tables are shared, so one folder per
+     * module is enough however many businesses use it).
+     */
+    public function migrate(User $owner, bool $connect = true): void
     {
         if ($connect) {
-            $this->connect($business);
+            $this->connectOwner($owner);
         }
 
+        $modules = Business::where('owner_id', $owner->id)->get()
+            ->flatMap(fn (Business $b) => $b->modules ?? [])->unique();
+
         $paths = [database_path('migrations/tenant/core')];
-        foreach ($business->modules as $module) {
+        foreach ($modules as $module) {
             $dir = database_path('migrations/tenant/'.$module);
             if (is_dir($dir)) {
                 $paths[] = $dir;
@@ -105,24 +201,100 @@ class TenantManager
         }
     }
 
-    public function drop(Business $business): void
+    /**
+     * Removes a business: deletes its rows from the owner's database and, if it
+     * was the owner's last business, drops the owner's database too.
+     */
+    public function release(Business $business): void
     {
-        DB::purge(self::CONNECTION);
+        $owner = $business->owner;
 
+        if ($owner->db_name) {
+            try {
+                $this->connect($business, allowLegacy: true);
+                $this->purgeData($business->id);
+            } catch (\Throwable $e) {
+                // only a business that never finished provisioning may have nothing to purge;
+                // for the rest a failed purge must stop the deletion (no orphan rows left behind)
+                if ($business->status !== 'provisioning') {
+                    throw $e;
+                }
+                report($e);
+            }
+
+            $others = Business::where('owner_id', $owner->id)->where('id', '!=', $business->id)->exists();
+            if (! $others) {
+                $this->dropDatabase($owner);
+            }
+        }
+
+        $this->dropLegacy($business);
+        $this->current = null;
+    }
+
+    /** Removes the old per-business database of a business that was never consolidated. */
+    private function dropLegacy(Business $business): void
+    {
+        if (! $business->db_name) {
+            return;
+        }
         if ($business->db_driver === 'sqlite') {
             $path = $this->sqlitePath($business->db_name);
             File::delete([$path, $path.'-wal', $path.'-shm']);
-            return;
+        } elseif (preg_match('/^[A-Za-z0-9_]+$/', $business->db_name)) {
+            $this->adminConnection($business->db_driver)->statement($business->db_driver === 'mysql'
+                ? "DROP DATABASE IF EXISTS `{$business->db_name}`"
+                : "DROP DATABASE IF EXISTS \"{$business->db_name}\"");
+        }
+    }
+
+    /** Deletes every row of one business (children first). */
+    public function purgeData(int $businessId): void
+    {
+        $db = DB::connection(self::CONNECTION);
+        $db->transaction(function () use ($db, $businessId) {
+            foreach (array_reverse(self::TABLES) as $table) {
+                if (Schema::connection(self::CONNECTION)->hasTable($table)) {
+                    $db->table($table)->where('business_id', $businessId)->delete();
+                }
+            }
+            if (Schema::connection(self::CONNECTION)->hasTable('settings')) {
+                $db->table('settings')->where('business_id', $businessId)->delete();
+            }
+        });
+    }
+
+    /** Drops the owner's whole database. */
+    public function dropDatabase(User $owner): void
+    {
+        DB::purge(self::CONNECTION);
+        $this->connected = null;
+        $this->current = null;
+
+        if ($owner->db_driver === 'sqlite') {
+            $path = $this->sqlitePath($owner->db_name);
+            File::delete([$path, $path.'-wal', $path.'-shm']);
+        } else {
+            $name = $owner->db_name;
+            if (! preg_match('/^[A-Za-z0-9_]+$/', $name)) {
+                throw new RuntimeException('Nombre de base de datos inválido.');
+            }
+            $admin = $this->adminConnection($owner->db_driver);
+            $admin->statement($owner->db_driver === 'mysql'
+                ? "DROP DATABASE IF EXISTS `{$name}`"
+                : "DROP DATABASE IF EXISTS \"{$name}\"");
         }
 
-        $name = $business->db_name;
-        if (! preg_match('/^[A-Za-z0-9_]+$/', $name)) {
-            throw new RuntimeException('Nombre de base de datos inválido.');
-        }
-        $admin = $this->adminConnection($business->db_driver);
-        $admin->statement($business->db_driver === 'mysql'
-            ? "DROP DATABASE IF EXISTS `{$name}`"
-            : "DROP DATABASE IF EXISTS \"{$name}\"");
+        $owner->forceFill(['db_driver' => null, 'db_name' => null])->save();
+    }
+
+    /** Connection to an old per-business database (only to move its data out). */
+    public function legacyConnection(Business $business): \Illuminate\Database\Connection
+    {
+        Config::set('database.connections.legacy', $this->connectionConfig($business->db_driver, $business->db_name));
+        DB::purge('legacy');
+
+        return DB::connection('legacy');
     }
 
     protected function seed(Business $business): void

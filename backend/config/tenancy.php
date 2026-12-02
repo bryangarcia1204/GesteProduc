@@ -4,8 +4,15 @@ return [
     // sqlite | mysql | pgsql — engine used for NEW business databases
     'driver' => env('TENANT_DB_DRIVER', 'sqlite'),
 
+    // Every GesteProduc account that owns businesses gets ONE database; its
+    // businesses live inside it (business_id column). Partners only reach the
+    // rows of the business they belong to.
+
     // database name prefix for mysql/pgsql
     'prefix' => env('TENANT_DB_PREFIX', 'gp_'),
+
+    // folder of the SQLite databases (default storage/app/tenants)
+    'sqlite_path' => env('TENANT_SQLITE_PATH'),
 
     // server credentials for mysql/pgsql (needs CREATE / DROP DATABASE privilege).
     // Only used to create and delete business databases.
@@ -27,13 +34,13 @@ return [
         'password' => env('TENANT_DB_APP_PASSWORD'),
     ],
 
-    // Maximum businesses a GesteProduc account can create (each one is a database)
+    // Maximum businesses a GesteProduc account can create
+    'max_per_user' => (int) env('GP_MAX_BUSINESSES_PER_USER', 20),
+
     // php artisan gp:backup (runs daily from the scheduler)
     'backup' => [
         'enabled' => (bool) env('GP_BACKUP_ENABLED', false),
         'path' => env('GP_BACKUP_PATH'),          // default storage/app/backups
         'keep' => (int) env('GP_BACKUP_KEEP', 7),
     ],
-
-    'max_per_user' => (int) env('GP_MAX_BUSINESSES_PER_USER', 20),
 ];

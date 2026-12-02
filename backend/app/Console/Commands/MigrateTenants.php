@@ -2,36 +2,36 @@
 
 namespace App\Console\Commands;
 
-use App\Models\Business;
+use App\Models\User;
 use App\Services\TenantManager;
 use Illuminate\Console\Command;
 use Throwable;
 
 /**
- * Runs pending migrations on every business database (core + its modules).
- * Needed when a new version adds tables or columns, e.g. the public page fields.
+ * Runs pending migrations on the database of every owner (core + the modules of
+ * all the owner's businesses). Needed when a new version adds tables or columns.
  */
 class MigrateTenants extends Command
 {
-    protected $signature = 'tenants:migrate {slug? : Solo este negocio}';
+    protected $signature = 'tenants:migrate {owner? : Solo la BD de este dueño (id de usuario)}';
 
-    protected $description = 'Aplica las migraciones pendientes en la base de datos de cada negocio';
+    protected $description = 'Aplica las migraciones pendientes en la base de datos de cada dueño';
 
     public function handle(TenantManager $tenants): int
     {
-        $query = Business::where('status', 'active');
-        if ($slug = $this->argument('slug')) {
-            $query->where('slug', $slug);
+        $query = User::whereNotNull('db_name');
+        if ($id = $this->argument('owner')) {
+            $query->where('id', $id);
         }
 
         $failed = 0;
-        foreach ($query->get() as $business) {
+        foreach ($query->get() as $owner) {
             try {
-                $tenants->migrate($business);
-                $this->line("✔ {$business->slug}");
+                $tenants->migrate($owner);
+                $this->line("✔ dueño #{$owner->id}");
             } catch (Throwable $e) {
                 $failed++;
-                $this->error("✘ {$business->slug}: ".$e->getMessage());
+                $this->error("✘ dueño #{$owner->id}: ".$e->getMessage());
             }
         }
 

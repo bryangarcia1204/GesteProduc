@@ -10,6 +10,7 @@ return new class extends Migration
     {
         Schema::create('customers', function (Blueprint $table) {
             $table->id();
+            $table->unsignedBigInteger('business_id')->index();   // business inside the owner's database
             $table->string('name');
             $table->string('phone')->nullable();
             $table->string('email')->nullable();
@@ -21,6 +22,7 @@ return new class extends Migration
 
         Schema::create('customer_payments', function (Blueprint $table) {
             $table->id();
+            $table->unsignedBigInteger('business_id')->index();   // business inside the owner's database
             $table->foreignId('customer_id')->constrained()->cascadeOnDelete();
             $table->decimal('amount', 12, 2);
             $table->string('method')->default('cash');

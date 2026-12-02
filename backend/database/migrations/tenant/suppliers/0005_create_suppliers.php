@@ -10,6 +10,7 @@ return new class extends Migration
     {
         Schema::create('suppliers', function (Blueprint $table) {
             $table->id();
+            $table->unsignedBigInteger('business_id')->index();   // business inside the owner's database
             $table->string('name');
             $table->string('contact')->nullable();
             $table->string('phone')->nullable();
@@ -19,6 +20,7 @@ return new class extends Migration
 
         Schema::create('purchases', function (Blueprint $table) {
             $table->id();
+            $table->unsignedBigInteger('business_id')->index();   // business inside the owner's database
             $table->foreignId('supplier_id')->nullable()->constrained()->nullOnDelete();
             $table->string('reference')->nullable();
             $table->decimal('total', 12, 2)->default(0);
@@ -28,6 +30,7 @@ return new class extends Migration
 
         Schema::create('purchase_items', function (Blueprint $table) {
             $table->id();
+            $table->unsignedBigInteger('business_id')->index();   // business inside the owner's database
             $table->foreignId('purchase_id')->constrained()->cascadeOnDelete();
             $table->foreignId('product_id')->constrained()->cascadeOnDelete();
             $table->decimal('quantity', 12, 3);

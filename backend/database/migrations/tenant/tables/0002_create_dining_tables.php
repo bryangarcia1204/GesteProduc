@@ -10,6 +10,7 @@ return new class extends Migration
     {
         Schema::create('dining_tables', function (Blueprint $table) {
             $table->id();
+            $table->unsignedBigInteger('business_id')->index();   // business inside the owner's database
             $table->string('name');
             $table->string('area')->default('Salón');
             $table->unsignedSmallInteger('seats')->default(4);

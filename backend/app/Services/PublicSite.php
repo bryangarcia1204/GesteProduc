@@ -67,7 +67,7 @@ class PublicSite
     /** Saved design merged over the defaults (new options get their default). */
     public function config(Business $business): array
     {
-        $saved = DB::connection(TenantManager::CONNECTION)->table('settings')->where('key', 'site')->value('value');
+        $saved = app(TenantManager::class)->settings()->where('key', 'site')->value('value');
 
         return array_replace_recursive($this->defaults($business), $saved ? (json_decode($saved, true) ?: []) : []);
     }
@@ -75,7 +75,7 @@ class PublicSite
     public function save(array $site): void
     {
         DB::connection(TenantManager::CONNECTION)->table('settings')->updateOrInsert(
-            ['key' => 'site'],
+            ['business_id' => app(TenantManager::class)->currentId(), 'key' => 'site'],
             ['value' => json_encode($site, JSON_UNESCAPED_UNICODE)],
         );
     }

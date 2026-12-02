@@ -6,6 +6,7 @@ use App\Models\Business;
 use App\Models\User;
 use App\Services\TenantManager;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
@@ -70,13 +71,18 @@ class BusinessController extends Controller
         $driver = config('tenancy.driver');
         $slug = $this->uniqueSlug($data['name']);
 
+        // one owner database is created / dropped at a time (creating vs deleting the last business)
+        return Cache::lock('owner-db-'.$request->user()->id, 120)->block(20, fn () => $this->storeLocked($request, $data, $driver, $slug));
+    }
+
+    private function storeLocked(Request $request, array $data, string $driver, string $slug)
+    {
         $business = DB::transaction(function () use ($data, $driver, $slug, $request) {
             $business = Business::create([
                 'name' => $data['name'],
                 'slug' => $slug,
                 'type' => $data['type'],
-                'db_driver' => $driver,
-                'db_name' => $this->tenants->databaseNameFor($slug, $driver),
+                'db_driver' => $request->user()->db_driver ?? $driver,
                 'modules' => config('business_types.'.$data['type'].'.modules'),
                 'currency' => $data['currency'] ?? 'USD',
                 'status' => 'provisioning',
@@ -94,13 +100,13 @@ class BusinessController extends Controller
         } catch (Throwable $e) {
             report($e);
             try {
-                $this->tenants->drop($business);
+                $this->tenants->release($business);
             } catch (Throwable) {
             }
             $business->delete();
 
             // the real cause goes to the log; details only in debug mode
-            return response()->json(['message' => 'No se pudo crear la base de datos del negocio.'
+            return response()->json(['message' => 'No se pudo preparar la base de datos del negocio.'
                 .(config('app.debug') ? ' '.$e->getMessage() : ' Inténtalo de nuevo o contacta al soporte.')], 500);
         }
 
@@ -168,11 +174,13 @@ class BusinessController extends Controller
     public function destroy(Request $request, Business $business)
     {
         abort_unless($business->owner_id === $request->user()->id, 403, 'Solo el dueño puede eliminar el negocio.');
-        $this->tenants->drop($business);
-        foreach ($business->staff as $staff) {
-            $staff->tokens()->delete();
-        }
-        $business->delete(); // staff accounts are removed in cascade
+        Cache::lock('owner-db-'.$business->owner_id, 120)->block(20, function () use ($business) {
+            $this->tenants->release($business->load('owner'));
+            foreach ($business->staff as $staff) {
+                $staff->tokens()->delete();
+            }
+            $business->delete(); // staff accounts are removed in cascade
+        });
 
         return response()->noContent();
     }
@@ -294,27 +302,29 @@ class BusinessController extends Controller
             try {
                 $this->tenants->connect($b);
                 $db = DB::connection(TenantManager::CONNECTION);
+                // the owner's database also holds the owner's other businesses: always filter
+                $t = fn (string $table) => $db->table($table)->where('business_id', $b->id);
                 $today = now()->startOfDay();
-                $paid = $db->table('orders')->where('status', 'paid')->where('paid_at', '>=', $today);
+                $paid = $t('orders')->where('status', 'paid')->where('paid_at', '>=', $today);
                 $item['sales_today'] = round((float) (clone $paid)->sum('total'), 2);
                 $item['orders_today'] = (clone $paid)->count();
 
-                $low = $db->table('products')->where('active', true)->where('track_stock', true)->whereColumn('stock', '<=', 'min_stock')->count();
+                $low = $t('products')->where('active', true)->where('track_stock', true)->whereColumn('stock', '<=', 'min_stock')->count();
                 if ($low) {
                     $item['notices'][] = ['level' => 'warn', 'text' => "$low producto(s) con stock bajo", 'to' => 'inventory'];
                 }
-                $openCash = $db->table('cash_sessions')->whereNull('closed_at')->where('opened_at', '<', $today)->exists();
+                $openCash = $t('cash_sessions')->whereNull('closed_at')->where('opened_at', '<', $today)->exists();
                 if ($openCash) {
                     $item['notices'][] = ['level' => 'warn', 'text' => 'Hay una caja abierta desde un día anterior', 'to' => 'cash'];
                 }
                 if ($b->hasModule('reservations')) {
-                    $res = $db->table('reservations')->whereDate('reserved_at', $today->toDateString())
+                    $res = $t('reservations')->whereDate('reserved_at', $today->toDateString())
                         ->whereNotIn('status', ['cancelled', 'no_show'])->count();
                     if ($res) {
                         $item['notices'][] = ['level' => 'info', 'text' => "$res reservación(es) para hoy", 'to' => 'reservations'];
                     }
                 }
-                $site = $db->table('settings')->where('key', 'site')->value('value');
+                $site = $t('settings')->where('key', 'site')->value('value');
                 if (! $site) {
                     $item['notices'][] = ['level' => 'info', 'text' => 'Personaliza el diseño de tu página pública', 'to' => 'site'];
                 }

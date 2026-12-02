@@ -11,7 +11,8 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        //
+        // keeps the business in use for the whole request (see TenantModel)
+        $this->app->singleton(\App\Services\TenantManager::class);
     }
 
     /**

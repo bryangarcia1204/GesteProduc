@@ -15,8 +15,8 @@ Ya está preparado en el proyecto:
   (central y de **cada negocio**) e inicia el servidor y las tareas programadas.
 - `.gitignore` / `.dockerignore` — tu `.env`, tus bases de datos locales y `node_modules`/`vendor` **nunca** se suben.
 
-Probado en local con la misma imagen y PostgreSQL 17: registro, crear negocios de cada tipo (cada uno crea su
-propia base de datos), página pública, trabajadores, ventas, reportes, borrar negocios y reinicios del contenedor.
+Probado en local con la misma imagen y PostgreSQL 17: registro, crear negocios de cada tipo (todos en la base
+de datos de su dueño), página pública, trabajadores, ventas, reportes, borrar negocios y reinicios del contenedor.
 
 ---
 
@@ -74,7 +74,7 @@ TRUSTED_PROXIES=*
 DB_CONNECTION=pgsql
 DB_URL=${{Postgres.DATABASE_URL}}
 
-# Una base de datos por negocio, en el mismo PostgreSQL
+# Una base de datos por dueño (con todos sus negocios), en el mismo PostgreSQL
 TENANT_DB_DRIVER=pgsql
 TENANT_DB_HOST=${{Postgres.PGHOST}}
 TENANT_DB_PORT=${{Postgres.PGPORT}}
@@ -82,7 +82,7 @@ TENANT_DB_USERNAME=${{Postgres.PGUSER}}
 TENANT_DB_PASSWORD=${{Postgres.PGPASSWORD}}
 TENANT_DB_MAINTENANCE=${{Postgres.PGDATABASE}}
 
-# Límite de negocios por cuenta (cada negocio es una base de datos)
+# Límite de negocios por cuenta
 GP_MAX_BUSINESSES_PER_USER=20
 ```
 
@@ -117,7 +117,7 @@ central y a la de cada negocio.
 
 ## 7. Respaldos
 
-Los datos viven en el PostgreSQL de Railway (la central y una base `gp_<negocio>` por negocio). En planes de
+Los datos viven en el PostgreSQL de Railway (la central y una base `gp_u<id del dueño>` por dueño). En planes de
 pago, Railway ofrece copias de seguridad del volumen de Postgres (servicio Postgres → **Backups**).
 Para una copia propia, desde tu PC con el cliente de PostgreSQL y la URL pública de la base
 (servicio Postgres → *Connect*):
@@ -133,7 +133,7 @@ pg_dumpall --dbname="postgresql://postgres:CLAVE@HOST:PUERTO/railway" > respaldo
 Más barato para pocos negocios. No añadas Postgres; en su lugar:
 1. En el servicio de la app: **Settings → Volumes → New Volume**, ruta de montaje **`/data`**.
 2. Variables: solo `APP_KEY`, `APP_URL`, `PORTAL_SCHEME`, `TRUSTED_PROXIES` (sin las de base de datos).
-   La BD central queda en `/data/central.sqlite` y cada negocio en `/data/tenants/<negocio>.sqlite`.
+   La BD central queda en `/data/central.sqlite` y cada negocio en `/data/tenants/owner-<id>.sqlite`.
 3. Opcional: `GP_BACKUP_ENABLED=true` y `GP_BACKUP_PATH=/data/backups` para una copia diaria dentro del volumen.
 
 Limitación: con SQLite el servicio debe tener **una sola réplica**.

@@ -3,7 +3,7 @@
 Sistema web para administrar **cafeterías, restaurantes, cantinas, bares y puntos de venta**.
 Al crear un negocio eliges el tipo de servicio y el sistema:
 
-1. **Le asigna su propia base de datos** (un archivo SQLite por negocio, o una BD MySQL/PostgreSQL por negocio).
+1. **Guarda sus datos en la base de datos de su dueño** (un archivo SQLite por dueño, o una BD MySQL/PostgreSQL por dueño; todos sus negocios viven dentro, separados por `business_id`).
 2. **Instala solo los módulos de ese tipo** (solo crea las tablas que necesita).
 3. **Despliega una interfaz dedicada**: el menú, las pantallas, los permisos y la API se adaptan a los módulos del negocio.
 4. **Le da una dirección propia** (`/n/slug` en la plataforma; con dominio, `slug.tudominio.com`; en local también
@@ -24,7 +24,7 @@ Al crear un negocio eliges el tipo de servicio y el sistema:
 
 - **Backend:** PHP 8.4 + Laravel 13 (API REST, autenticación con Sanctum)
 - **Frontend:** Vue 3 + Vite + Pinia + Vue Router
-- **Bases de datos:** una BD central (usuarios y negocios) + una BD dedicada por negocio
+- **Bases de datos:** una BD central (usuarios, negocios y accesos) + una BD por dueño con los datos de todos sus negocios
 
 ## Inicio rápido
 
@@ -52,9 +52,13 @@ npm run dev
 cd frontend
 node portals.mjs
 
-# Tras actualizar el código: migrar también la BD de cada negocio
+# Tras actualizar el código: migrar también la BD de cada dueño
 cd backend
 php artisan tenants:migrate
+
+# Una sola vez, si vienes de la versión con una BD por negocio: pasa sus datos a la BD del dueño
+# (idempotente; --dry-run simula; --archive mueve las BD viejas a storage/app/tenants/legacy)
+php artisan gp:consolidate
 ```
 
 ## Arquitectura
@@ -64,16 +68,16 @@ GesteProduc/
 ├── backend/                         Laravel API
 │   ├── config/business_types.php    ← catálogo de tipos de negocio y sus módulos
 │   ├── config/tenancy.php           ← motor de BD para los negocios
-│   ├── app/Services/TenantManager.php  crea / conecta / elimina la BD de cada negocio
+│   ├── app/Services/TenantManager.php  crea / conecta / elimina la BD de cada dueño
 │   ├── app/Http/Middleware/
-│   │   ├── IdentifyBusiness.php     cambia la conexión "tenant" a la BD del negocio
+│   │   ├── IdentifyBusiness.php     cambia la conexión "tenant" a la BD del dueño y fija el negocio
 │   │   ├── RequireModule.php        bloquea endpoints de módulos no instalados
 │   │   └── RequireRole.php          permisos por rol
-│   ├── app/Models/Tenant/*          modelos que viven en la BD del negocio
+│   ├── app/Models/Tenant/*          modelos de la BD del dueño (filtro automático por business_id)
 │   ├── database/migrations/         BD central
-│   ├── database/migrations/tenant/  BD de cada negocio, una carpeta por módulo
+│   ├── database/migrations/tenant/  BD de cada dueño, una carpeta por módulo
 │   │   ├── core/  tables/  reservations/  customers/  suppliers/
-│   └── storage/app/tenants/*.sqlite las BD de los negocios (modo SQLite)
+│   └── storage/app/tenants/owner-{id}.sqlite las BD de los dueños (modo SQLite)
 └── frontend/                        Vue 3
     └── src/
         ├── modules.js               menú generado según módulos y rol
@@ -82,11 +86,16 @@ GesteProduc/
 ```
 
 **Flujo al crear un negocio** (`POST /api/businesses`):
-registro en la BD central → creación de la BD dedicada → migraciones de `core` + las de cada módulo del tipo →
-datos de ejemplo opcionales. Si algo falla, se borra la BD y el registro.
+registro en la BD central → creación de la BD del dueño (solo la primera vez) → migraciones de `core` + las de los
+módulos de todos sus negocios → datos de ejemplo opcionales (con `business_id`). Si algo falla, se borran las filas del
+negocio (y la BD si era la primera) y el registro.
+
+**Aislamiento:** todos los modelos de `app/Models/Tenant` filtran por el negocio en uso y rellenan `business_id` al crear;
+sin negocio activo la consulta falla. Un socio entra a la BD del dueño a través de su vínculo en la BD central, pero solo
+ve las filas de su negocio.
 
 **Cada petición del negocio** (`/api/b/{slug}/...`): se verifica que el usuario pertenezca al negocio,
-se conecta su BD y se comprueba que el módulo esté habilitado.
+se conecta la BD de su dueño, se fija el negocio y se comprueba que el módulo esté habilitado.
 
 ## Usar MySQL o PostgreSQL para los negocios
 

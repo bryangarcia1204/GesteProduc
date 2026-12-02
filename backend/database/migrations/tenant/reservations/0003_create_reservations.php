@@ -10,6 +10,7 @@ return new class extends Migration
     {
         Schema::create('reservations', function (Blueprint $table) {
             $table->id();
+            $table->unsignedBigInteger('business_id')->index();   // business inside the owner's database
             $table->string('customer_name');
             $table->string('phone')->nullable();
             $table->unsignedSmallInteger('people')->default(2);

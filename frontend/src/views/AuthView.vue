@@ -28,7 +28,7 @@
       <div class="brand xl">🏪 GesteProduc</div>
       <p class="lead">Crea y administra tus negocios desde un solo lugar.</p>
       <ul>
-        <li>☕🍽️🥘🍸🛒 Un sistema a la medida para cafetería, restaurante, cantina, bar o tienda, con su propia base de datos.</li>
+        <li>☕🍽️🥘🍸🛒 Un sistema a la medida para cafetería, restaurante, cantina, bar o tienda, con tus datos en una base de datos propia.</li>
         <li>🌐 Una página pública con tu carta o catálogo, que se actualiza sola con tu inventario.</li>
         <li>🔑 Una dirección propia por negocio donde entran tus trabajadores.</li>
         <li>🔔 Avisos de stock bajo, cajas abiertas y reservaciones de todos tus negocios.</li>

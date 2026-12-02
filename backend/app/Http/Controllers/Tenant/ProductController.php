@@ -111,8 +111,8 @@ class ProductController extends TenantController
     {
         return $request->validate([
             'name' => 'required|string|max:120',
-            'category_id' => 'nullable|integer|exists:tenant.categories,id',
-            'barcode' => ['nullable', 'string', 'max:64', Rule::unique('tenant.products', 'barcode')->ignore($ignoreId)],
+            'category_id' => ['nullable', 'integer', $this->exists('categories')],
+            'barcode' => ['nullable', 'string', 'max:64', Rule::unique('tenant.products', 'barcode')->where('business_id', app(\App\Services\TenantManager::class)->currentId())->ignore($ignoreId)],
             'price' => 'required|numeric|min:0',
             'cost' => 'nullable|numeric|min:0',
             'stock' => 'nullable|numeric',

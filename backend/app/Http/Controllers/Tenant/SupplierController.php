@@ -44,11 +44,11 @@ class SupplierController extends TenantController
     public function storePurchase(Request $request)
     {
         $data = $request->validate([
-            'supplier_id' => 'nullable|integer|exists:tenant.suppliers,id',
+            'supplier_id' => ['nullable', 'integer', $this->exists('suppliers')],
             'reference' => 'nullable|string|max:80',
             'update_cost' => 'boolean',
             'items' => 'required|array|min:1',
-            'items.*.product_id' => 'required|integer|exists:tenant.products,id',
+            'items.*.product_id' => ['required', 'integer', $this->exists('products')],
             'items.*.quantity' => 'required|numeric|gt:0',
             'items.*.cost' => 'required|numeric|min:0',
         ]);
