@@ -55,10 +55,14 @@
         <div v-for="it in order?.items || []" :key="'o' + it.id" class="line">
           <div class="lname">
             {{ it.name }}
-            <span v-if="it.kitchen_status" class="badge" :class="kitchenBadge[it.kitchen_status]">{{ kitchenText[it.kitchen_status] }}</span>
+            <span class="badge" :class="it.fired_at ? 'ok' : 'warn'">{{ it.fired_at ? 'Marchado' : 'Sin marchar' }}</span>
+            <span v-if="it.kitchen_status && it.kitchen_status !== 'draft'" class="badge" :class="kitchenBadge[it.kitchen_status]">{{ kitchenText[it.kitchen_status] }}</span>
             <div v-if="it.notes" class="small muted">{{ it.notes }}</div>
           </div>
-          <div class="qty">
+          <div v-if="it.fired_at" class="qty locked" title="Marchado: la cantidad ya no se puede cambiar">
+            <span>🔒 {{ +it.quantity }}</span>
+          </div>
+          <div v-else class="qty">
             <button class="btn sm" @click="changeExisting(it, -1)">−</button>
             <span>{{ +it.quantity }}</span>
             <button class="btn sm" @click="changeExisting(it, 1)">＋</button>
@@ -93,17 +97,24 @@
 
       <div class="actions grid">
         <template v-if="order">
-          <button v-if="cart.length" class="btn primary lg" :disabled="busy" @click="sendItems">Enviar {{ cart.length }} producto(s)</button>
+          <template v-if="cart.length">
+            <button class="btn primary lg" :disabled="busy" @click="sendItems(true)">Marchar {{ cart.length + unfiredSaved }} producto(s)</button>
+            <button class="btn" :disabled="busy" @click="sendItems(false)">Guardar sin marchar</button>
+          </template>
+          <button v-else-if="pendingSaved" class="btn primary lg" :disabled="busy" @click="fireOrder">Marchar pedido</button>
+          <div v-if="cart.length || pendingSaved" class="small muted">Marchar envía el pedido y descuenta el inventario.</div>
           <div class="row">
-            <button class="btn danger" :disabled="busy" @click="cancelOrder">Anular</button>
+            <button class="btn danger" :disabled="busy" @click="openCancel">Anular</button>
             <span class="spacer" />
             <button v-if="canPay" class="btn ok lg" :disabled="busy || !total || cashOpen === false" @click="openPay">Cobrar {{ biz.money(total) }}</button>
           </div>
         </template>
         <template v-else>
-          <button v-if="type !== 'counter' || !canPay" class="btn primary lg" :disabled="busy || !cart.length" @click="saveOrder">
-            {{ saveLabel }}
-          </button>
+          <template v-if="type !== 'counter' || !canPay">
+            <button class="btn primary lg" :disabled="busy || !cart.length" @click="saveOrder(true)">{{ saveLabel }}</button>
+            <button class="btn" :disabled="busy || !cart.length" @click="saveOrder(false)">Guardar sin marchar</button>
+            <div class="small muted">Marchar envía el pedido y descuenta el inventario.</div>
+          </template>
           <div class="row">
             <button class="btn" :disabled="!cart.length" @click="cart = []">Vaciar</button>
             <span class="spacer" />
@@ -112,6 +123,35 @@
         </template>
       </div>
     </section>
+
+    <!-- Cancel -->
+    <Modal :open="cancel.open" title="Anular orden" @close="cancel.open = false">
+      <template v-if="firedItems.length">
+        <div class="small warnbox">
+          <strong>Esta orden ya tiene productos marchados.</strong> El producto ya fue entregado, así que la anulación se
+          cobrará como deuda al trabajador responsable por el valor marchado: <strong>{{ biz.money(firedValue) }}</strong>.
+        </div>
+        <div class="form-grid">
+          <label class="field">Motivo
+            <input v-model="cancel.reason" placeholder="¿Por qué se anula?" />
+          </label>
+          <label v-if="isAdmin" class="field">Responsable
+            <select v-model="cancel.responsible" :disabled="cancel.waive">
+              <option v-for="m in members" :key="m.id" :value="m.id">{{ m.name }}</option>
+            </select>
+          </label>
+        </div>
+        <label v-if="isAdmin" class="small waive">
+          <input v-model="cancel.waive" type="checkbox" />
+          Anular sin cargo (no fue culpa del trabajador; se registra como merma)
+        </label>
+      </template>
+      <p v-else>¿Anular la orden #{{ order?.code }}? Aún no se ha marchado nada, no tiene costo.</p>
+      <template #footer>
+        <button class="btn" @click="cancel.open = false">Volver</button>
+        <button class="btn danger" :disabled="busy || (firedItems.length && !cancel.reason.trim())" @click="confirmCancel">Anular orden</button>
+      </template>
+    </Modal>
 
     <!-- Payment -->
     <Modal :open="payOpen" title="Cobrar" @close="payOpen = false">
@@ -140,12 +180,14 @@
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useBusiness } from '../stores/business'
-import { attempt } from '../api'
+import api, { attempt } from '../api'
+import { useAuth } from '../stores/auth'
 import { toast } from '../composables/toast'
 import { ORDER_TYPES, PAY_METHODS } from '../modules'
 import Modal from '../components/Modal.vue'
 
 const biz = useBusiness()
+const auth = useAuth()
 const route = useRoute()
 const router = useRouter()
 
@@ -167,10 +209,17 @@ const payOpen = ref(false)
 const pay = reactive({ method: 'cash', received: 0, discount: 0 })
 const searchInput = ref()
 const receivedInput = ref()
+const members = ref([])
+const cancel = reactive({ open: false, reason: '', responsible: null, waive: false })
 
 const kitchenText = { pending: 'Pendiente', preparing: 'Preparando', ready: 'Listo', served: 'Servido' }
 const kitchenBadge = { pending: 'warn', preparing: 'info', ready: 'ok', served: '' }
 
+const isAdmin = computed(() => biz.can('owner', 'admin'))
+const unfiredSaved = computed(() => (order.value?.items || []).filter((i) => !i.fired_at).length)
+const pendingSaved = computed(() => unfiredSaved.value > 0)
+const firedItems = computed(() => (order.value?.items || []).filter((i) => i.fired_at))
+const firedValue = computed(() => firedItems.value.reduce((a, i) => a + Number(i.total || 0), 0))
 const canPay = computed(() => biz.can('owner', 'admin', 'cajero'))
 const orderTypes = computed(() => ['counter', ...(biz.has('tables') ? ['table'] : []), ...(biz.has('tabs') ? ['tab'] : []), 'delivery'])
 const freeTables = computed(() => tables.value.filter((t) => !t.open_order))
@@ -179,7 +228,7 @@ const payMethods = computed(() => {
   if (!biz.has('customers')) delete m.credit
   return m
 })
-const saveLabel = computed(() => ({ table: 'Abrir mesa y enviar', tab: 'Abrir cuenta', delivery: 'Guardar pedido', counter: 'Guardar orden' })[type.value])
+const saveLabel = computed(() => ({ table: 'Abrir mesa y marchar', tab: 'Marchar pedido', delivery: 'Marchar pedido', counter: 'Marchar pedido' })[type.value])
 
 const filtered = computed(() => {
   const s = search.value.trim().toLowerCase()
@@ -267,29 +316,73 @@ function newOrderPayload() {
   }
 }
 
-async function saveOrder() {
+async function refreshProducts() {
+  products.value = await biz.get('products', { active_only: 1 })
+}
+
+async function saveOrder(fire = false) {
   if (type.value === 'table' && !tableId.value) return toast('Selecciona una mesa', 'error')
   if (type.value === 'tab' && !tabName.value.trim()) return toast('Escribe el nombre de la cuenta', 'error')
   busy.value = true
-  const r = await attempt(() => biz.post('orders', newOrderPayload()), 'Orden guardada')
+  const r = await attempt(() => biz.post('orders', { ...newOrderPayload(), ...(fire ? { fire: true } : {}) }), fire ? 'Orden marchada' : 'Orden guardada')
   busy.value = false
   if (r) {
     cart.value = []
+    if (fire) refreshProducts()
     router.push(biz.has('orders') ? { name: 'orders' } : { name: 'pos', query: { order: r.id } })
   }
 }
 
-async function sendItems() {
+async function sendItems(fire = false) {
   busy.value = true
-  const r = await attempt(() => biz.post(`orders/${order.value.id}/items`, { items: itemsPayload() }), 'Productos enviados')
+  const r = await attempt(() => biz.post(`orders/${order.value.id}/items`, { items: itemsPayload(), ...(fire ? { fire: true } : {}) }), fire ? 'Productos marchados' : 'Productos guardados')
   busy.value = false
-  if (r) { order.value = r; cart.value = [] }
+  if (r) {
+    order.value = r
+    cart.value = []
+    if (fire) refreshProducts()
+  }
 }
 
-async function cancelOrder() {
-  if (!confirm('¿Anular esta orden?')) return
-  const r = await attempt(() => biz.post(`orders/${order.value.id}/cancel`), 'Orden anulada')
-  if (r) router.push({ name: 'orders' })
+async function fireOrder() {
+  busy.value = true
+  const r = await attempt(() => biz.post(`orders/${order.value.id}/fire`), 'Pedido marchado')
+  busy.value = false
+  if (r) {
+    order.value = r
+    refreshProducts()
+  }
+}
+
+async function openCancel() {
+  cancel.reason = ''
+  cancel.waive = false
+  cancel.responsible = auth.user?.id ?? null
+  cancel.open = true
+  if (isAdmin.value && !members.value.length) {
+    members.value = await api.get(`/businesses/${biz.slug}/members`).then((r) => r.data).catch(() => [])
+  }
+}
+
+async function confirmCancel() {
+  const hasFired = firedItems.value.length > 0
+  if (hasFired && !cancel.reason.trim()) return toast('Escribe el motivo de la anulación', 'error')
+  const body = { reason: cancel.reason.trim() || null }
+  if (isAdmin.value && hasFired) {
+    if (cancel.waive) body.waive = true
+    else if (cancel.responsible) body.responsible_user_id = cancel.responsible
+  }
+  busy.value = true
+  const r = await attempt(() => biz.post(`orders/${order.value.id}/cancel`, body))
+  busy.value = false
+  if (!r) return
+  cancel.open = false
+  if (r.debt) {
+    const who = members.value.find((m) => m.id === r.debt.user_id)?.name || r.debt.user_name || (r.debt.user_id === auth.user?.id ? auth.user?.name : null) || 'el responsable'
+    toast(`Orden anulada. Se registró una deuda de ${biz.money(r.debt.amount)} a nombre de ${who}`, 'ok', 6000)
+  } else toast('Orden anulada', 'ok')
+  if (biz.has('orders')) router.push({ name: 'orders' })
+  else { order.value = null; cart.value = []; router.replace({ name: 'pos' }) }
 }
 
 function openPay() {
@@ -301,6 +394,11 @@ function openPay() {
 }
 
 async function confirmPay() {
+  // paying closes the order: kitchen items that were never marchados would not reach the preparer
+  const kitchenPending = biz.has('kitchen') && (
+    cart.value.some((i) => i.product.send_to_kitchen)
+    || (order.value?.items || []).some((i) => !i.fired_at && i.kitchen_status === 'draft'))
+  if (kitchenPending && !confirm('Hay productos de cocina/barra sin marchar: no llegarán al elaborador al cobrar. ¿Cobrar de todos modos?')) return
   busy.value = true
   const payData = { payment_method: pay.method, amount_received: pay.method === 'cash' ? pay.received : null, discount: pay.discount || 0, customer_id: customerId.value }
   let r
@@ -322,7 +420,7 @@ async function confirmPay() {
   toast(`Venta #${r.code} cobrada${change > 0 ? ` · Cambio ${biz.money(change)}` : ''}`, 'ok', 5000)
   cart.value = []
   customerId.value = null
-  products.value = await biz.get('products', { active_only: 1 })
+  await refreshProducts()
   if (biz.has('customers')) customers.value = await biz.get('customers')
   if (order.value) router.push(biz.has('orders') ? { name: 'orders' } : { name: 'pos' })
 }
@@ -347,6 +445,9 @@ async function confirmPay() {
 .lname { font-size: .92rem; }
 .note { margin-top: .3rem; padding: .25rem .4rem; font-size: .8rem; }
 .qty { display: flex; align-items: center; gap: .35rem; }
+.qty.locked { color: #64748b; }
+.waive { display: flex; gap: .5rem; align-items: flex-start; margin-top: .8rem; }
+.waive input { width: auto; margin-top: .15rem; }
 .qty span { min-width: 1.6rem; text-align: center; font-variant-numeric: tabular-nums; }
 .sep { padding: .4rem 0 .2rem; }
 .totals { padding: .6rem 0; }

@@ -12,6 +12,7 @@ const tenantViews = {
   reservations: () => import('../views/ReservationsView.vue'),
   customers: () => import('../views/CustomersView.vue'),
   cash: () => import('../views/CashView.vue'),
+  debts: () => import('../views/DebtsView.vue'),
   products: () => import('../views/ProductsView.vue'),
   inventory: () => import('../views/InventoryView.vue'),
   suppliers: () => import('../views/SuppliersView.vue'),

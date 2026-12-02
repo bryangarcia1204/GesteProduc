@@ -18,6 +18,7 @@
             <span v-if="t.open_order" class="small amount">{{ biz.money(t.open_order.total) }}</span>
             <span v-if="t.open_order" class="small">{{ since(t.open_order.created_at) }}</span>
             <span v-else class="small">{{ t.status === 'reserved' ? 'Reservada' : 'Libre' }}</span>
+            <span v-if="t.open_order && !t.open_order.fired_at" class="badge warn">Sin marchar</span>
           </button>
         </div>
       </div>
@@ -30,6 +31,7 @@
       <div class="cards">
         <RouterLink v-for="o in others" :key="o.id" class="card ocard" :to="{ name: 'pos', query: { order: o.id } }">
           <div class="row"><strong>#{{ o.code }}</strong><span class="spacer" /><span class="badge info">{{ ORDER_TYPES[o.type] }}</span></div>
+          <div v-if="pendingCount(o)"><span class="badge warn">Sin marchar · {{ pendingCount(o) }}</span></div>
           <div class="oname">{{ o.tab_name || o.customer?.name || (o.type === 'delivery' ? 'Para llevar' : 'Mostrador') }}</div>
           <div class="row small muted"><span>{{ o.items.length }} productos · {{ since(o.created_at) }}</span><span class="spacer" /><strong class="amount">{{ biz.money(o.total) }}</strong></div>
         </RouterLink>
@@ -61,6 +63,8 @@ async function load() {
   tables.value = t
   orders.value = o
 }
+
+const pendingCount = (o) => (o.items || []).filter((i) => i.fired_at === null).length
 
 function since(d) {
   const m = Math.round((Date.now() - new Date(d)) / 60000)

@@ -6,6 +6,7 @@
       <div class="tabs">
         <button class="tab" :class="{ active: tab === 'stock' }" @click="tab = 'stock'">Existencias</button>
         <button class="tab" :class="{ active: tab === 'moves' }" @click="tab = 'moves'; loadMoves()">Movimientos</button>
+        <button class="tab" :class="{ active: tab === 'waste' }" @click="tab = 'waste'; loadWaste()">Merma</button>
       </div>
     </div>
 
@@ -31,13 +32,48 @@
                 <span v-else class="badge ok">✔ OK</span>
               </td>
               <td class="num">{{ biz.money(p.stock * p.cost) }}</td>
-              <td class="num"><button class="btn sm" @click="adjust = { product: p, type: 'in', quantity: 1, reason: '' }">Ajustar</button></td>
+              <td class="num">
+                <button class="btn sm" @click="adjust = { product: p, type: 'in', quantity: 1, reason: '', responsible: '' }">Ajustar</button>
+                <button v-if="isAdmin" class="btn sm" style="margin-left: .3rem" @click="openWaste(p)">Registrar merma</button>
+              </td>
             </tr>
           </tbody>
         </table>
         <div v-if="!rows.length" class="empty">Sin productos con control de inventario</div>
       </div>
     </div>
+
+    <template v-else-if="tab === 'waste'">
+      <div class="grid grid-tiles">
+        <StatTile label="Costo total de merma" :value="biz.money(waste.total_cost || 0)" :hint="range" tone="danger" />
+      </div>
+      <div v-if="reasonChips.length" class="row" style="margin: .8rem 0; flex-wrap: wrap">
+        <span v-for="c in reasonChips" :key="c.key" class="badge">{{ c.label }}: {{ +c.quantity }} u · {{ biz.money(c.cost) }}</span>
+      </div>
+      <div class="card table-wrap" style="margin-top: .8rem">
+        <div v-if="isAdmin" class="row" style="margin-bottom: .6rem">
+          <button class="btn primary" @click="openWaste(null)">Registrar merma</button>
+        </div>
+        <table class="table">
+          <thead><tr><th>Fecha</th><th>Producto</th><th class="num">Cantidad</th><th>Motivo</th><th class="num">Costo</th><th>Notas</th></tr></thead>
+          <tbody>
+            <tr v-for="w in waste.items" :key="w.id">
+              <td class="small">{{ new Date(w.created_at).toLocaleString('es') }}</td>
+              <td>{{ w.name }}</td>
+              <td class="num">{{ +w.quantity }}</td>
+              <td><span class="badge warn">{{ WASTE_REASONS[w.reason] || w.reason }}</span></td>
+              <td class="num">{{ biz.money(w.total_cost) }}</td>
+              <td class="small muted">
+                {{ w.notes }}
+                <span v-if="w.source === 'cancelled_order' && w.order_id"> Pedido #{{ w.order_id }}</span>
+                <span v-if="!w.stock_adjusted"> · no ajusta stock</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <div v-if="!waste.items.length" class="empty">Sin merma registrada</div>
+      </div>
+    </template>
 
     <div v-else class="card table-wrap">
       <table class="table">
@@ -60,14 +96,47 @@
       <form v-if="adjust" id="aform" class="grid" @submit.prevent="saveAdjust">
         <p class="muted">Stock actual: <strong>{{ +adjust.product.stock }}</strong></p>
         <div class="tabs">
-          <button v-for="(l, k) in { in: 'Entrada', out: 'Salida / merma', adjust: 'Conteo físico' }" :key="k" type="button" class="tab" :class="{ active: adjust.type === k }" @click="adjust.type = k">{{ l }}</button>
+          <button v-for="(l, k) in { in: 'Entrada', out: 'Salida', adjust: 'Conteo físico' }" :key="k" type="button" class="tab" :class="{ active: adjust.type === k }" @click="adjust.type = k">{{ l }}</button>
         </div>
         <label class="field">{{ adjust.type === 'adjust' ? 'Cantidad contada' : 'Cantidad' }}<input v-model.number="adjust.quantity" type="number" step="0.001" min="0" required /></label>
-        <label class="field">Motivo<input v-model="adjust.reason" placeholder="Ej. merma, devolución, conteo" /></label>
+        <label class="field">Motivo<input v-model="adjust.reason" placeholder="Ej. devolución, conteo, consumo interno" /></label>
+        <template v-if="adjust.type === 'adjust' && isAdmin">
+          <label class="field">Responsable del faltante
+            <select v-model="adjust.responsible">
+              <option value="">Sin responsable (no genera deuda)</option>
+              <option v-for="m in members" :key="m.id" :value="m.id">{{ m.name }}</option>
+            </select>
+          </label>
+          <div v-if="shortage" class="diff bad small">
+            Faltan <strong>{{ shortage.qty }}</strong> u. Se registrará una deuda de <strong>{{ biz.money(shortage.amount) }}</strong> a nombre del responsable.
+          </div>
+        </template>
       </form>
       <template #footer>
         <button class="btn" @click="adjust = null">Cancelar</button>
         <button class="btn primary" form="aform">Guardar</button>
+      </template>
+    </Modal>
+
+    <Modal :open="!!wform" :title="`Registrar merma${wform?.product ? ': ' + wform.product.name : ''}`" @close="wform = null">
+      <form v-if="wform" id="wform" class="grid" @submit.prevent="saveWaste">
+        <label v-if="!wform.product" class="field">Producto
+          <select v-model="wform.product_id" required>
+            <option value="" disabled>Elegir…</option>
+            <option v-for="p in tracked" :key="p.id" :value="p.id">{{ p.name }} (stock {{ +p.stock }})</option>
+          </select>
+        </label>
+        <p v-else class="muted">Stock actual: <strong>{{ +wform.product.stock }}</strong></p>
+        <label class="field">Cantidad<input v-model.number="wform.quantity" type="number" step="0.001" min="0.001" required /></label>
+        <label class="field">Motivo
+          <select v-model="wform.reason"><option v-for="(l, k) in WASTE_REASONS" :key="k" :value="k">{{ l }}</option></select>
+        </label>
+        <label class="field">Notas (opcional)<input v-model="wform.notes" /></label>
+        <p class="small muted">Descuenta el stock y queda registrado como merma (pérdida sin venta).</p>
+      </form>
+      <template #footer>
+        <button class="btn" @click="wform = null">Cancelar</button>
+        <button class="btn primary" form="wform">Registrar</button>
       </template>
     </Modal>
   </div>
@@ -76,8 +145,10 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { useBusiness } from '../stores/business'
-import { attempt } from '../api'
+import api, { attempt } from '../api'
+import { toast } from '../composables/toast'
 import Modal from '../components/Modal.vue'
+import StatTile from '../components/StatTile.vue'
 
 const biz = useBusiness()
 const products = ref([])
@@ -86,7 +157,24 @@ const tab = ref('stock')
 const search = ref('')
 const onlyLow = ref(false)
 const adjust = ref(null)
-const typeLabels = { in: 'Entrada', out: 'Salida', adjust: 'Conteo', sale: 'Venta', purchase: 'Compra', return: 'Devolución' }
+const typeLabels = { in: 'Entrada', out: 'Salida', adjust: 'Conteo', sale: 'Venta', purchase: 'Compra', return: 'Devolución', waste: 'Merma' }
+const WASTE_REASONS = { breakage: 'Rotura', expired: 'Vencido', spoiled: 'Dañado', prep_error: 'Error de preparación', cancelled_order: 'Pedido anulado', other: 'Otro' }
+const isAdmin = computed(() => biz.can('owner', 'admin'))
+const members = ref([])
+const waste = ref({ total_cost: 0, by_reason: {}, items: [] })
+const wform = ref(null)
+const range = 'Últimos 300 registros'
+
+const reasonChips = computed(() =>
+  Object.entries(waste.value.by_reason || {}).map(([key, v]) => ({ key, label: WASTE_REASONS[key] || key, quantity: v.quantity, cost: v.cost })),
+)
+const shortage = computed(() => {
+  const a = adjust.value
+  if (!a || a.type !== 'adjust' || !a.responsible) return null
+  const missing = +a.product.stock - (a.quantity || 0)
+  if (!(missing > 0)) return null
+  return { qty: Math.round(missing * 1000) / 1000, amount: missing * (+a.product.price || 0) }
+})
 
 const tracked = computed(() => products.value.filter((p) => p.track_stock))
 const lowCount = computed(() => tracked.value.filter((p) => p.stock <= p.min_stock).length)
@@ -99,11 +187,39 @@ const rows = computed(() => {
 const load = async () => { products.value = await biz.get('products') }
 const loadMoves = async () => { moves.value = await biz.get('inventory/movements') }
 
+const loadWaste = async () => { waste.value = await biz.get('inventory/waste') }
+
 async function saveAdjust() {
   const a = adjust.value
-  const r = await attempt(() => biz.post(`products/${a.product.id}/stock`, { type: a.type, quantity: a.quantity, reason: a.reason }), 'Inventario actualizado')
-  if (r) { adjust.value = null; load() }
+  const body = { type: a.type, quantity: a.quantity, reason: a.reason }
+  if (a.type === 'adjust' && a.responsible) body.responsible_user_id = a.responsible
+  const hadShortage = !!shortage.value
+  const r = await attempt(() => biz.post(`products/${a.product.id}/stock`, body), 'Inventario actualizado')
+  if (r) {
+    adjust.value = null
+    load()
+    if (hadShortage) toast('Se asignó una deuda por el faltante al responsable del conteo', 'info', 5000)
+  }
 }
 
-onMounted(load)
+function openWaste(p) {
+  wform.value = { product: p, product_id: p?.id || '', quantity: 1, reason: 'breakage', notes: '' }
+}
+async function saveWaste() {
+  const w = wform.value
+  const body = { quantity: w.quantity, reason: w.reason }
+  if (w.notes) body.notes = w.notes
+  const r = await attempt(() => biz.post(`products/${w.product_id}/waste`, body), 'Merma registrada')
+  if (r) { wform.value = null; load(); loadWaste() }
+}
+
+onMounted(() => {
+  load()
+  if (isAdmin.value) api.get(`/businesses/${biz.slug}/members`).then((r) => { members.value = r.data }).catch(() => {})
+})
 </script>
+
+<style scoped>
+.diff { padding: .6rem; border-radius: 8px; }
+.diff.bad { background: #fee2e2; }
+</style>

@@ -9,7 +9,7 @@ class OrderItem extends TenantModel
 {
     protected function casts(): array
     {
-        return ['price' => 'float', 'quantity' => 'float', 'total' => 'float'];
+        return ['price' => 'float', 'quantity' => 'float', 'total' => 'float', 'fired_at' => 'datetime', 'stock_deducted' => 'boolean'];
     }
 
     public function order(): BelongsTo

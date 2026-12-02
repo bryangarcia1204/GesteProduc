@@ -44,6 +44,7 @@ class TenantManager
         'categories', 'dining_tables', 'customers', 'suppliers', 'products',
         'cash_sessions', 'cash_movements', 'orders', 'order_items', 'stock_movements',
         'customer_payments', 'reservations', 'purchases', 'purchase_items',
+        'wastes', 'staff_debts', 'debt_payments',
     ];
 
     private ?Business $current = null;

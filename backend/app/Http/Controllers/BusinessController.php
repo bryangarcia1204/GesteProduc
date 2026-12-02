@@ -226,6 +226,9 @@ class BusinessController extends Controller
             'username.unique' => 'Ya existe un trabajador con ese usuario en este negocio.',
         ]);
 
+        // only the owner names administrators: otherwise an admin could create a second admin to settle their own debts
+        abort_if($data['role'] === 'admin' && $this->roleOf($request, $business) !== 'owner', 403, 'Solo el dueño puede agregar administradores.');
+
         if (($data['kind'] ?? 'staff') === 'account') {
             $user = User::whereNull('business_id')->where('email', $data['email'])->first();
             abort_unless(!$user, 422, 'No existe una cuenta GesteProduc con ese correo. Crea un trabajador en su lugar.');
@@ -254,6 +257,9 @@ class BusinessController extends Controller
             'password' => 'sometimes|nullable|string|min:8',
         ]);
 
+        abort_if(($user->pivot->role === 'admin' || ($data['role'] ?? null) === 'admin') && $this->roleOf($request, $business) !== 'owner', 403,
+            'Solo el dueño puede cambiar a un administrador.');
+
         if (isset($data['role'])) {
             $business->users()->updateExistingPivot($user->id, ['role' => $data['role']]);
         }
@@ -277,6 +283,14 @@ class BusinessController extends Controller
         $this->authorizeRole($request, $business, ['owner', 'admin']);
         abort_if($userId === $business->owner_id, 422, 'No se puede quitar al dueño.');
         $user = User::findOrFail($userId);
+        $member = $business->users()->where('users.id', $userId)->firstOrFail();
+        abort_if($member->pivot->role === 'admin' && $this->roleOf($request, $business) !== 'owner', 403, 'Solo el dueño puede quitar a un administrador.');
+
+        // a worker with open debts cannot disappear: the debt would lose its debtor
+        $this->tenants->connect($business);
+        abort_if(\App\Models\Tenant\StaffDebt::where('user_id', $userId)->whereIn('status', \App\Models\Tenant\StaffDebt::OPEN)->exists(), 422,
+            'Este trabajador tiene deudas pendientes. Debe saldarlas antes de quitarlo del equipo.');
+
         $business->users()->detach($userId);
 
         if ($user->isStaff() && (int) $user->business_id === (int) $business->id) {
@@ -378,6 +392,11 @@ class BusinessController extends Controller
             'kind' => $u->isStaff() ? 'staff' : 'account',
             'role' => $role,
         ];
+    }
+
+    private function roleOf(Request $request, Business $business): ?string
+    {
+        return $business->users()->where('users.id', $request->user()->id)->first()?->pivot->role;
     }
 
     private function authorizeRole(Request $request, Business $business, array $roles): void

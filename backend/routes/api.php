@@ -6,6 +6,7 @@ use App\Http\Controllers\PortalController;
 use App\Http\Controllers\Tenant\CashController;
 use App\Http\Controllers\Tenant\CategoryController;
 use App\Http\Controllers\Tenant\CustomerController;
+use App\Http\Controllers\Tenant\DebtController;
 use App\Http\Controllers\Tenant\KitchenController;
 use App\Http\Controllers\Tenant\OrderController;
 use App\Http\Controllers\Tenant\ProductController;
@@ -78,7 +79,9 @@ Route::middleware('auth:sanctum')->group(function () {
             Route::put('products/{id}', [ProductController::class, 'update']);
             Route::delete('products/{id}', [ProductController::class, 'destroy']);
             Route::post('products/{id}/stock', [ProductController::class, 'adjustStock']);
+            Route::post('products/{id}/waste', [ProductController::class, 'waste']);
             Route::get('inventory/movements', [ProductController::class, 'movements']);
+            Route::get('inventory/waste', [ProductController::class, 'wastes']);
         });
 
         // orders / POS
@@ -90,6 +93,7 @@ Route::middleware('auth:sanctum')->group(function () {
             Route::post('orders/{id}/items', [OrderController::class, 'addItems']);
             Route::put('orders/{id}/items/{itemId}', [OrderController::class, 'updateItem']);
             Route::delete('orders/{id}/items/{itemId}', [OrderController::class, 'removeItem']);
+            Route::post('orders/{id}/fire', [OrderController::class, 'fire']);
             Route::post('orders/{id}/cancel', [OrderController::class, 'cancel']);
         });
         Route::post('orders/{id}/pay', [OrderController::class, 'pay'])->middleware($cash);
@@ -101,6 +105,16 @@ Route::middleware('auth:sanctum')->group(function () {
             Route::post('cash/open', [CashController::class, 'open']);
             Route::post('cash/movement', [CashController::class, 'movement']);
             Route::post('cash/close', [CashController::class, 'close']);
+        });
+
+        // worker debts (owner/admin manage; everyone else only sees and reports their own)
+        Route::get('debts', [DebtController::class, 'index']);
+        Route::post('debts/{id}/report-recovery', [DebtController::class, 'reportRecovery']);
+        Route::middleware($admin)->group(function () {
+            Route::get('debts/summary', [DebtController::class, 'summary']);
+            Route::post('debts/{id}/payments', [DebtController::class, 'pay']);
+            Route::post('debts/{id}/validate-recovery', [DebtController::class, 'validateRecovery']);
+            Route::post('debts/{id}/reject-recovery', [DebtController::class, 'rejectRecovery']);
         });
 
         // kitchen / bar display

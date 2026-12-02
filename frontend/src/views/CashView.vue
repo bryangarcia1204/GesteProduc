@@ -6,6 +6,11 @@
       <span v-else-if="loaded" class="badge danger">Cerrada</span>
     </div>
 
+    <div v-if="lastDebt" class="diff bad" style="margin-bottom: 1rem">
+      Se registró una deuda de <strong>{{ biz.money(lastDebt.amount) }}</strong> al responsable del turno por el faltante del cierre.
+      <RouterLink :to="{ name: 'debts' }">Ver deudas</RouterLink>
+    </div>
+
     <div v-if="loaded && !s" class="card openbox">
       <h2>Abrir caja</h2>
       <form class="row" @submit.prevent="open">
@@ -49,7 +54,14 @@
             <div v-if="closing !== null && closing !== ''" class="diff" :class="diff === 0 ? 'ok' : diff > 0 ? 'info' : 'bad'">
               Diferencia: <strong>{{ diff > 0 ? '+' : '' }}{{ biz.money(diff) }}</strong>
               {{ diff === 0 ? '✔ Cuadra' : diff > 0 ? '(sobrante)' : '(faltante)' }}
+              <div v-if="diff < 0" class="small" style="margin-top: .3rem">El faltante se registrará como una deuda a nombre del trabajador responsable del turno.</div>
             </div>
+            <label v-if="isAdmin" class="field">Responsable del turno
+              <select v-model="responsible">
+                <option value="">Quien abrió el turno (por defecto)</option>
+                <option v-for="m in members" :key="m.id" :value="m.id">{{ m.name }}</option>
+              </select>
+            </label>
             <label class="field">Notas<textarea v-model="notes" rows="2" /></label>
             <button class="btn danger solid">Cerrar caja</button>
           </form>
@@ -81,7 +93,8 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useBusiness } from '../stores/business'
-import { attempt } from '../api'
+import api, { attempt } from '../api'
+import { toast } from '../composables/toast'
 import { PAY_METHODS } from '../modules'
 import StatTile from '../components/StatTile.vue'
 
@@ -92,6 +105,10 @@ const history = ref([])
 const opening = ref(0)
 const closing = ref(null)
 const notes = ref('')
+const responsible = ref('')
+const members = ref([])
+const lastDebt = ref(null)
+const isAdmin = computed(() => biz.can('owner', 'admin'))
 const mv = reactive({ type: 'out', amount: null, reason: '' })
 
 const fmt = (d) => (d ? new Date(d).toLocaleString('es', { dateStyle: 'short', timeStyle: 'short' }) : '—')
@@ -113,8 +130,11 @@ async function move() {
 }
 async function close(force = false) {
   if (!confirm(`¿Cerrar la caja con ${biz.money(closing.value)} contados?`)) return
+  const body = { closing_amount: closing.value, notes: notes.value, force }
+  if (isAdmin.value && responsible.value) body.responsible_user_id = responsible.value
+  let res
   try {
-    await biz.post('cash/close', { closing_amount: closing.value, notes: notes.value, force })
+    res = await biz.post('cash/close', body)
   } catch (e) {
     const msg = e?.response?.data?.message || ''
     if (msg.includes('órdenes abiertas') && confirm(msg + '\n\n¿Cerrar de todas formas?')) return close(true)
@@ -122,10 +142,16 @@ async function close(force = false) {
   }
   closing.value = null
   notes.value = ''
+  responsible.value = ''
+  lastDebt.value = res?.debt || null
+  if (lastDebt.value) toast(`Se registró una deuda de ${biz.money(lastDebt.value.amount)} al responsable del turno`, 'info', 6000)
   load()
 }
 
-onMounted(load)
+onMounted(() => {
+  load()
+  if (isAdmin.value) api.get(`/businesses/${biz.slug}/members`).then((r) => { members.value = r.data }).catch(() => {})
+})
 </script>
 
 <style scoped>

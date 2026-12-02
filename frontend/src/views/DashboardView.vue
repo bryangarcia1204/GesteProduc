@@ -6,6 +6,16 @@
       <span class="spacer" />
       <RouterLink v-if="biz.has('pos') && biz.can('owner','admin','cajero','mesero')" class="btn primary" :to="{ name: 'pos' }">🧾 Nueva venta</RouterLink>
     </div>
+    <div v-if="myDebt > 0" class="card alert row">
+      ⚠️ Tienes deudas pendientes por {{ biz.money(myDebt) }}
+      <span class="spacer" />
+      <RouterLink class="btn sm primary" :to="{ name: 'debts' }">Ver deudas</RouterLink>
+    </div>
+    <div v-if="staffOwed > 0 && biz.can('owner','admin')" class="card alert row small">
+      ⚠️ El personal debe al negocio {{ biz.money(staffOwed) }} en total.
+      <span class="spacer" />
+      <RouterLink class="btn sm" :to="{ name: 'debts' }">Ver deudas del personal</RouterLink>
+    </div>
     <div v-if="!d" class="empty">Cargando…</div>
     <template v-else>
       <div v-if="!d.cash_open && biz.can('owner','admin','cajero')" class="card alert row">
@@ -38,12 +48,16 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { useBusiness } from '../stores/business'
+import { useAuth } from '../stores/auth'
 import StatTile from '../components/StatTile.vue'
 import ColumnChart from '../components/ColumnChart.vue'
 import RankList from '../components/RankList.vue'
 
 const biz = useBusiness()
+const auth = useAuth()
 const d = ref(null)
+const myDebt = ref(0)
+const staffOwed = ref(0)
 const days = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb']
 
 const week = computed(() => (d.value?.last_7_days || []).map((x) => {
@@ -52,7 +66,22 @@ const week = computed(() => (d.value?.last_7_days || []).map((x) => {
 }))
 const top = computed(() => (d.value?.top_products_today || []).map((p) => ({ label: p.name, value: p.total, extra: `${+p.quantity} u.` })))
 
-onMounted(async () => { d.value = await biz.get('dashboard') })
+onMounted(async () => {
+  loadDebts()
+  d.value = await biz.get('dashboard')
+})
+
+async function loadDebts() {
+  try {
+    const mine = await biz.get('debts', { status: 'open' })
+    const uid = auth.user?.id
+    // owner/admin receive everyone's debts: only count the ones of the logged-in user
+    myDebt.value = mine.filter((x) => !biz.can('owner', 'admin') || x.user_id === uid).reduce((a, x) => a + Number(x.balance || 0), 0)
+  } catch { /* silent */ }
+  if (biz.can('owner', 'admin')) {
+    try { staffOwed.value = Number((await biz.get('debts/summary')).total || 0) } catch { /* silent */ }
+  }
+}
 </script>
 
 <style scoped>

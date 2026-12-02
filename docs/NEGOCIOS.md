@@ -177,6 +177,28 @@ saben qué hay antes de ir. Si prefieres, desmarca “Mostrar agotados”.
 
 ---
 
+## 4b. Marcha, merma y deudas del personal
+
+Reglas que aplican a **todos** los tipos de negocio:
+
+- **Marchar** = terminar de anotar el pedido y mandarlo al elaborador (o entregar el producto al cliente). El **inventario
+  se descuenta al marchar**, no al cobrar. La venta directa de mostrador (cobrar al instante) descuenta al cobrar.
+  Un producto ya marchado no se puede cambiar ni quitar; si hay un error se anula la orden indicando el motivo.
+- **Anular una orden ya marchada** significa que el producto se entregó: es una pérdida del operador. Se le crea una
+  **deuda** a su usuario por el valor de lo marchado. Solo el dueño o un administrador pueden *anular sin cargo* (no fue
+  culpa del trabajador: queda como merma) o asignar la deuda a otro responsable. Anular antes de marchar no tiene consecuencias.
+- **Merma** = producto perdido sin venta (rotura, vencido, dañado, error de preparación, pedido anulado, otro). Se registra
+  en Inventario → Merma y descuenta el stock; la merma de una anulación sin cargo no lo descuenta otra vez (ya salió al marchar).
+- **Faltantes → deuda:** un faltante de efectivo al cerrar caja se asigna a quien abrió el turno (el administrador puede elegir
+  otro responsable); un faltante en un conteo físico de inventario se asigna al responsable que se elija (valorado al precio de venta).
+- **Una deuda solo sale del usuario** cuando se **paga en dinero** (en efectivo entra a la caja abierta) o cuando el dueño/administrador
+  **valida la reposición material** del producto (vuelve al inventario). El trabajador solo puede *reportar* la recuperación.
+  Nadie, salvo el dueño, puede saldar su propia deuda, y no existe “perdonar”. Las deudas se ven en **Deudas** (cada trabajador solo las suyas).
+- **Controles añadidos:** solo el dueño agrega, cambia o quita administradores (así un admin no puede crearse un cómplice para saldar
+  su deuda); un trabajador con deudas pendientes no se puede quitar del equipo; los pagos por tarjeta/transferencia exigen referencia;
+  si ya hubo pagos en dinero no se valida la devolución del producto; solo el dueño/administrador puede dejar una cuenta en cero con
+  descuento (se guarda quién aplicó el descuento); cobrar es solo para dueño, administrador y cajero, también al crear una orden con pago.
+
 ## 5. Avisos en “Mis negocios”
 
 Para cada negocio donde eres dueño o administrador, la plataforma te muestra:
@@ -210,6 +232,11 @@ Al cargar, el frontend llama a `GET /api/portal/resolve?host=<host actual>`. El 
 - host igual a `custom_domain` **verificado** de un negocio → negocio por **dominio propio**;
 - puerto igual a `businesses.port` (si `PORTAL_PORTS_ENABLED=true` y distinto del puerto del frontend) → negocio por **puerto**;
 - en otro caso → **plataforma principal**.
+
+### Endpoints de la fase 2 (marcha, merma, deudas)
+`POST orders/{id}/fire`, `POST orders/{id}/cancel` (motivo, responsable, sin cargo), `POST products/{id}/waste`, `GET inventory/waste`,
+`GET debts`, `GET debts/summary`, `POST debts/{id}/payments | report-recovery | validate-recovery | reject-recovery`;
+`cash/close` devuelve además la deuda creada.
 
 ### Endpoints nuevos
 

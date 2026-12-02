@@ -9,6 +9,9 @@ use App\Models\Tenant\Order;
 use App\Models\Tenant\OrderItem;
 use App\Models\Tenant\Product;
 use App\Models\Tenant\StockMovement;
+use App\Models\Tenant\Waste;
+use App\Services\OrderFlow;
+use App\Services\StaffDebts;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -23,6 +26,8 @@ use Illuminate\Validation\ValidationException;
 class OrderController extends TenantController
 {
     private const RELATIONS = ['items', 'table:id,name,area', 'customer:id,name,balance,credit_limit'];
+
+    public function __construct(private OrderFlow $flow, private StaffDebts $debts) {}
 
     public function index(Request $request)
     {
@@ -60,7 +65,12 @@ class OrderController extends TenantController
             'items.*.quantity' => 'required|numeric|gt:0',
             'items.*.notes' => 'nullable|string|max:190',
             'pay' => 'nullable|array',
+            'fire' => 'boolean',
         ]);
+
+        // taking money is for the cash roles only (same rule as orders/{id}/pay)
+        abort_if(! empty($data['pay']) && ! in_array($request->attributes->get('role'), ['owner', 'admin', 'cajero'], true), 403,
+            'No tienes permiso para cobrar.');
 
         if (! empty($data['pay']) && ! $this->openCashSession()) {
             throw ValidationException::withMessages(['cash' => 'Debes abrir la caja antes de cobrar.']);
@@ -76,7 +86,14 @@ class OrderController extends TenantController
             });
         }
 
-        $order = $this->tenantDb()->transaction(fn () => $this->createOrder($data, $business, $request));
+        $order = $this->tenantDb()->transaction(function () use ($data, $business, $request) {
+            $order = $this->createOrder($data, $business, $request);
+            if (! empty($data['fire'])) {
+                $this->flow->fire($order, $request->user());
+            }
+
+            return $order;
+        });
 
         return response()->json($order->load(self::RELATIONS), 201);
     }
@@ -109,7 +126,6 @@ class OrderController extends TenantController
     public function update(Request $request, $business, int $id)
     {
         $business = $this->business($request);
-        $order = $this->openOrder($id);
         $data = $request->validate([
             'discount' => 'nullable|numeric|min:0',
             'notes' => 'nullable|string|max:500',
@@ -118,7 +134,12 @@ class OrderController extends TenantController
             'table_id' => 'nullable|integer',
         ]);
 
-        return $this->tenantDb()->transaction(function () use ($order, $data, $business) {
+        return $this->tenantDb()->transaction(function () use ($id, $request, $data, $business) {
+            $order = $this->lockedOpenOrder($id);
+            if (array_key_exists('discount', $data)) {
+                $this->assertDiscountAllowed($request, $order, (float) ($data['discount'] ?? 0));
+                $order->discount_by = $request->user()->id;
+            }
             // move to another table
             if (! empty($data['table_id']) && $order->type === 'table' && $data['table_id'] != $order->table_id) {
                 $target = DiningTable::lockForUpdate()->findOrFail($data['table_id']);
@@ -147,40 +168,77 @@ class OrderController extends TenantController
     public function addItems(Request $request, $business, int $id)
     {
         $business = $this->business($request);
-        $order = $this->openOrder($id);
         $data = $request->validate([
             'items' => 'required|array|min:1',
             'items.*.product_id' => 'required|integer',
             'items.*.quantity' => 'required|numeric|gt:0',
             'items.*.notes' => 'nullable|string|max:190',
+            'fire' => 'boolean',
         ]);
 
-        $this->tenantDb()->transaction(fn () => $this->addItemsTo($order, $data['items'], $business));
+        $order = $this->tenantDb()->transaction(function () use ($id, $data, $business, $request) {
+            $order = $this->lockedOpenOrder($id);
+            $this->addItemsTo($order, $data['items'], $business);
+            if (! empty($data['fire'])) {
+                $this->flow->fire($order, $request->user());
+            }
+
+            return $order;
+        });
+
+        return $order->load(self::RELATIONS);
+    }
+
+    /** Marchar: send what is pending to the preparer / hand it to the customer, and take it out of the inventory. */
+    public function fire(Request $request, $business, int $id)
+    {
+        $order = $this->tenantDb()->transaction(function () use ($request, $id) {
+            $order = Order::lockForUpdate()->findOrFail($id);
+            abort_unless($order->status === 'open', 422, 'La orden ya está cerrada.');
+            $fired = $this->flow->fire($order, $request->user());
+            if ($fired === 0) {
+                throw ValidationException::withMessages(['order' => 'No hay productos por marchar.']);
+            }
+
+            return $order;
+        });
 
         return $order->load(self::RELATIONS);
     }
 
     public function updateItem(Request $request, $business, int $id, int $itemId)
     {
-        $order = $this->openOrder($id);
-        $item = $order->items()->findOrFail($itemId);
         $data = $request->validate([
             'quantity' => 'sometimes|numeric|gt:0',
             'notes' => 'nullable|string|max:190',
         ]);
-        $item->fill($data);
-        $item->total = round($item->price * $item->quantity, 2);
-        $item->save();
-        $order->recalculate();
+
+        $order = $this->tenantDb()->transaction(function () use ($id, $itemId, $data) {
+            $order = $this->lockedOpenOrder($id);
+            $item = $order->items()->findOrFail($itemId);
+            $this->assertNotFired($item);
+            $item->fill($data);
+            $item->total = round($item->price * $item->quantity, 2);
+            $item->save();
+            $order->recalculate();
+
+            return $order;
+        });
 
         return $order->load(self::RELATIONS);
     }
 
     public function removeItem($business, int $id, int $itemId)
     {
-        $order = $this->openOrder($id);
-        $order->items()->findOrFail($itemId)->delete();
-        $order->recalculate();
+        $order = $this->tenantDb()->transaction(function () use ($id, $itemId) {
+            $order = $this->lockedOpenOrder($id);
+            $item = $order->items()->findOrFail($itemId);
+            $this->assertNotFired($item);
+            $item->delete();
+            $order->recalculate();
+
+            return $order;
+        });
 
         return $order->load(self::RELATIONS);
     }
@@ -215,6 +273,10 @@ class OrderController extends TenantController
             }
 
             if (isset($data['discount'])) {
+                $this->assertDiscountAllowed($request, $order, (float) $data['discount']);
+                if ((float) $data['discount'] !== (float) $order->discount) {
+                    $order->discount_by = $request->user()->id;
+                }
                 $order->discount = $data['discount'];
             }
             if (! empty($data['customer_id'])) {
@@ -241,21 +303,16 @@ class OrderController extends TenantController
                 $customer->increment('balance', $order->total);
             }
 
-            // deduct inventory
+            // what was marchado already left the inventory; a direct sale leaves it now
             foreach ($order->items as $item) {
-                if (! $item->product_id) {
-                    continue;
+                $this->flow->deduct($item, $order, $request->user(), 'Venta');
+                if (! $item->fired_at) {
+                    $item->fired_at = now();
                 }
-                $product = Product::lockForUpdate()->find($item->product_id);
-                if ($product && $product->track_stock) {
-                    $product->stock = $product->stock - $item->quantity;
-                    $product->save();
-                    StockMovement::create([
-                        'product_id' => $product->id, 'type' => 'sale', 'quantity' => -$item->quantity,
-                        'stock_after' => $product->stock, 'reason' => 'Venta #'.$order->code,
-                        'user_id' => $request->user()->id,
-                    ]);
-                }
+                $item->save();
+            }
+            if (! $order->fired_at) {
+                $order->fired_at = now();
             }
 
             $order->payment_method = $data['payment_method'];
@@ -264,8 +321,8 @@ class OrderController extends TenantController
             $order->cash_session_id = $session->id;
             $order->save();
 
-            // pending kitchen items are considered served once paid
-            $order->items()->whereIn('kitchen_status', ['pending', 'preparing', 'ready'])->update(['kitchen_status' => 'served']);
+            // kitchen items are considered served once paid
+            $order->items()->whereIn('kitchen_status', ['draft', 'pending', 'preparing', 'ready'])->update(['kitchen_status' => 'served']);
 
             if ($order->table_id) {
                 DiningTable::whereKey($order->table_id)->update(['status' => 'free']);
@@ -277,18 +334,90 @@ class OrderController extends TenantController
         return $order->load(self::RELATIONS);
     }
 
-    public function cancel($business, int $id)
+    /**
+     * Cancel an open order.
+     *  - Nothing marchado yet: it simply closes (the inventory was never touched).
+     *  - Already marchado: the product was handed over, so the cancellation is a loss.
+     *    The person who cancels (or the worker an owner/admin picks) gets a debt for the
+     *    value of what was marchado. Only an owner/admin can mark it "waive" (not the worker's
+     *    fault): then it is recorded as merma and nobody is charged.
+     */
+    public function cancel(Request $request, $business, int $id)
     {
-        $order = $this->openOrder($id);
-        $this->tenantDb()->transaction(function () use ($order) {
-            $order->update(['status' => 'cancelled']);
+        $business = $this->business($request);
+        $actor = $request->user();
+        $isAdmin = in_array($request->attributes->get('role'), ['owner', 'admin'], true);
+        $data = $request->validate([
+            'reason' => 'nullable|string|max:190',
+            'responsible_user_id' => 'nullable|integer',
+            'waive' => 'boolean',
+        ]);
+
+        $debt = null;
+        $order = $this->tenantDb()->transaction(function () use ($id, $data, $business, $actor, $isAdmin, &$debt) {
+            $order = Order::lockForUpdate()->findOrFail($id);
+            abort_unless($order->status === 'open', 422, 'La orden ya está cerrada.');
+            $fired = $order->items()->whereNotNull('fired_at')->get();
+
+            if ($fired->isNotEmpty()) {
+                // legacy rows marchados by the migration backfill may not have left the inventory yet
+                foreach ($fired as $item) {
+                    if (! $item->stock_deducted) {
+                        $this->flow->deduct($item, $order, $actor, 'Marcha');
+                        $item->save();
+                    }
+                }
+                if (blank($data['reason'] ?? null)) {
+                    throw ValidationException::withMessages(['reason' => 'La orden ya fue marchada: indica el motivo de la anulación.']);
+                }
+                abort_if(! empty($data['waive']) && ! $isAdmin, 403, 'Solo el dueño o un administrador puede anular sin cargo.');
+                $responsible = (int) ($data['responsible_user_id'] ?? $actor->id);
+                abort_if($responsible !== (int) $actor->id && ! $isAdmin, 403, 'Solo el dueño o un administrador puede asignar a otro responsable.');
+                $this->debts->assertMember($business, $responsible);
+
+                if (! empty($data['waive'])) {
+                    $this->recordCancelledWaste($order, $fired, $data['reason'], $actor->id);
+                } else {
+                    $debt = $this->debts->open($responsible, 'cancelled_order',
+                        "Orden #{$order->code} anulada después de marchar: {$data['reason']}",
+                        (float) $fired->sum('total'), [
+                            'order_id' => $order->id, 'created_by' => $actor->id,
+                            'details' => ['reason' => $data['reason'], 'items' => $fired->map(fn ($i) => [
+                                'product_id' => $i->product_id, 'name' => $i->name, 'quantity' => (float) $i->quantity,
+                                'price' => (float) $i->price, 'total' => (float) $i->total, 'stock_deducted' => (bool) $i->stock_deducted,
+                            ])->values()->all()],
+                        ]);
+                }
+            }
+
+            $order->update([
+                'status' => 'cancelled', 'cancelled_at' => now(), 'cancelled_by' => $actor->id,
+                'cancel_reason' => $data['reason'] ?? null,
+            ]);
             $order->items()->whereNotNull('kitchen_status')->update(['kitchen_status' => 'served']);
             if ($order->table_id) {
                 DiningTable::whereKey($order->table_id)->update(['status' => 'free']);
             }
+
+            return $order;
         });
 
-        return $order->load(self::RELATIONS);
+        return array_merge($order->load(self::RELATIONS)->toArray(), ['debt' => $debt]);
+    }
+
+    /** Merma of a cancelled order: the stock already left at marcha, so nothing is adjusted again. */
+    private function recordCancelledWaste(Order $order, $items, string $reason, int $userId): void
+    {
+        foreach ($items as $item) {
+            $cost = (float) ($item->product_id ? Product::whereKey($item->product_id)->value('cost') : 0);
+            Waste::create([
+                'product_id' => $item->product_id, 'name' => $item->name, 'quantity' => $item->quantity,
+                'unit_cost' => $cost, 'total_cost' => round($cost * $item->quantity, 2),
+                'reason' => 'cancelled_order', 'source' => 'cancelled_order', 'order_id' => $order->id,
+                'stock_adjusted' => false, 'notes' => mb_substr("Orden #{$order->code}: {$reason}", 0, 190),
+                'user_id' => $userId,
+            ]);
+        }
     }
 
     // ---------------------------------------------------------------------
@@ -306,10 +435,11 @@ class OrderController extends TenantController
             $notes = $row['notes'] ?? null;
             $toKitchen = $usesKitchen && $product->send_to_kitchen;
 
-            // merge with an identical line that has not been sent to the kitchen yet
+            // merge with an identical line that has not been marchado yet
             $existing = $toKitchen ? null : $order->items()
                 ->where('product_id', $product->id)
                 ->where('notes', $notes)
+                ->whereNull('fired_at')
                 ->first();
 
             if ($existing) {
@@ -326,7 +456,7 @@ class OrderController extends TenantController
                 'quantity' => $row['quantity'],
                 'total' => round($product->price * $row['quantity'], 2),
                 'notes' => $notes,
-                'kitchen_status' => $toKitchen ? 'pending' : null,
+                'kitchen_status' => $toKitchen ? 'draft' : null, // 'pending' once marchado
             ]);
         }
 
@@ -354,6 +484,35 @@ class OrderController extends TenantController
         Customer::findOrFail($customerId);
 
         return (int) $customerId;
+    }
+
+    /** Order row locked for the rest of the transaction, re-checked as open. */
+    private function lockedOpenOrder(int $id): Order
+    {
+        $order = Order::lockForUpdate()->findOrFail($id);
+        abort_unless($order->status === 'open', 422, 'La orden ya está cerrada.');
+
+        return $order;
+    }
+
+    /**
+     * A discount can hide a marchado sale (the product left, the money never comes), so
+     * workers cannot wipe the whole bill: only an owner/admin may leave it at zero.
+     */
+    private function assertDiscountAllowed(Request $request, Order $order, float $discount): void
+    {
+        if (in_array($request->attributes->get('role'), ['owner', 'admin'], true)) {
+            return;
+        }
+        $subtotal = (float) $order->items()->sum('total');
+        if ($subtotal > 0 && $discount + 0.004 >= $subtotal) {
+            throw ValidationException::withMessages(['discount' => 'Solo el dueño o un administrador puede dejar la cuenta en cero.']);
+        }
+    }
+
+    private function assertNotFired(OrderItem $item): void
+    {
+        abort_if($item->fired_at, 422, 'Este producto ya fue marchado y no se puede modificar. Si hay un error, anula la orden indicando el motivo.');
     }
 
     private function openOrder(int $id): Order

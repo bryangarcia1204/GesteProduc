@@ -11,7 +11,7 @@ class TableController extends TenantController
 {
     public function index()
     {
-        return DiningTable::with(['openOrder' => fn ($q) => $q->select('id', 'table_id', 'code', 'total', 'created_at')])
+        return DiningTable::with(['openOrder' => fn ($q) => $q->select('id', 'table_id', 'code', 'total', 'created_at', 'fired_at')])
             ->orderBy('area')->orderBy('id')->get();
     }
 

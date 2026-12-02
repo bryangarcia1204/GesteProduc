@@ -15,6 +15,7 @@ export const NAV = [
   { name: 'reservations', label: 'Reservaciones', icon: '📅', module: 'reservations', roles: SELL },
   { name: 'customers', label: 'Clientes / Crédito', icon: '👥', module: 'customers', roles: SELL },
   { name: 'cash', label: 'Caja', icon: '💵', module: 'cash', roles: CASH },
+  { name: 'debts', label: 'Deudas', icon: '⚖️', roles: ALL },
   { name: 'products', label: 'Productos', icon: '📦', module: 'products', roles: ADMIN },
   { name: 'inventory', label: 'Inventario', icon: '🏷️', module: 'inventory', roles: ADMIN },
   { name: 'suppliers', label: 'Proveedores / Compras', icon: '🚚', module: 'suppliers', roles: ADMIN },

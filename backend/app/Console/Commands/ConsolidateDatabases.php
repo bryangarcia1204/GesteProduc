@@ -146,6 +146,17 @@ class ConsolidateDatabases extends Command
                 }
             }
 
+            // old databases deducted inventory when paid and had no "marcha": same backfill as migration 0007
+            if (isset($counts['order_items'])) {
+                $target->table('order_items')->where('business_id', $business->id)->whereNull('fired_at')
+                    ->whereIn('order_id', $target->table('orders')->where('business_id', $business->id)->where('status', 'paid')->select('id'))
+                    ->update(['fired_at' => $target->raw('created_at'), 'stock_deducted' => true]);
+                $target->table('order_items')->where('business_id', $business->id)->whereNull('fired_at')
+                    ->whereIn('kitchen_status', ['pending', 'preparing', 'ready', 'served'])
+                    ->whereIn('order_id', $target->table('orders')->where('business_id', $business->id)->where('status', 'open')->select('id'))
+                    ->update(['fired_at' => $target->raw('created_at')]);
+            }
+
             // settings (key/value, no id). The public page design stores product and category
             // ids, which were renumbered above: translate them.
             foreach ($legacy->table('settings')->get() as $row) {
